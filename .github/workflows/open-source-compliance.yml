@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: false
+          submodules: ${{ github.ref_type == 'tag' && 'true' || 'false' }}
       - name: Verify licenses, provenance, SBOM, and secrets
         shell: pwsh
         run: |
