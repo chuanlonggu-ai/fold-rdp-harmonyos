@@ -82,7 +82,7 @@ cd fold-rdp-harmonyos
 ```
 
 > [!NOTE]
-> 本仓库提供折屏远程桌面 1.2.3 的对应源码。使用 DevEco Studio 26、HarmonyOS SDK API 26 和 arm64-v8a。安装 Rust 的 `aarch64-unknown-linux-ohos` 编译目标，配置 SDK 并在 ASCII 路径加载 `scripts/macos_env.sh`。运行 `ohpm install --all` 和 `bash scripts/build_opus_ohos.sh arm64-v8a`，随后运行 `RD_FOLD_PC_ONLY=1 hvigorw --mode project -p product=default -p buildMode=release assembleApp --no-daemon`。发布签名由各发行者自行配置。
+> 本仓库提供折屏远程桌面 1.2.4 的对应源码。使用 DevEco Studio 26、HarmonyOS SDK API 26 和 arm64-v8a。安装 Rust 的 `aarch64-unknown-linux-ohos` 编译目标，配置 SDK 并在 ASCII 路径加载 `scripts/macos_env.sh`。运行 `ohpm install --all` 和 `bash scripts/build_opus_ohos.sh arm64-v8a`，随后运行 `RD_FOLD_PC_ONLY=1 hvigorw --mode project -p product=default -p buildMode=release assembleApp --no-daemon`。发布签名由各发行者自行配置。
 
 <details>
 <summary><strong>1.2.1 开源免费版</strong></summary>

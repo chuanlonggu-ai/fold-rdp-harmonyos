@@ -3,6 +3,8 @@
  */
 import { ACCOUNT_LOGIN_INTERACTIVE, ACCOUNT_LOGIN_OFFLINE, ACCOUNT_LOGIN_SILENT, recordAccountLogin } from '../services/AccountDiagnosticEvents';
 import { router, promptAction } from '@kit.ArkUI';
+import { bundleManager } from '@kit.AbilityKit';
+import { CURRENT_RELEASE_VERSION } from '../services/ReleaseNotesRegistry';
 import { authentication } from '@kit.AccountKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -35,6 +37,7 @@ struct LoginPage {
   @StorageProp('accentColor') accentColor: string = '#007DFF';
   @StorageProp('currentBreakpoint') breakpoint: string = 'sm';
   @State isLoggingIn: boolean = false;
+  @State installedVersion: string = CURRENT_RELEASE_VERSION;
   @State loginError: string = '';
   @State showAnimation: boolean = false;
   @State showSkipSheet: boolean = false;
@@ -47,6 +50,9 @@ struct LoginPage {
   @State appCloneStatusText: string = '';
 
   aboutToAppear(): void {
+    try {
+      this.installedVersion = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName;
+    } catch (_error) { /* Previewer can omit bundle metadata. */ }
     setTimeout(() => { this.showAnimation = true; }, 100);
 
     const params = router.getParams() as Record<string, Object>;
@@ -510,7 +516,7 @@ struct LoginPage {
               .fontSize(13).fontColor(this.pal().danger).margin({ top: 12 })
           }
 
-          Text($r('app.string.version_info'))
+          Text($r('app.string.version_info', this.installedVersion))
             .fontSize(11).fontColor(this.pal().text3).margin({ top: 24 })
         }
         .alignItems(HorizontalAlign.Center).margin({ bottom: 48 })

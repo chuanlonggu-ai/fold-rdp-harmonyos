@@ -1,6 +1,6 @@
 
-export const CURRENT_RELEASE_VERSION: string = '1.2.3';
-export const CURRENT_RELEASE_VERSION_CODE: number = 1001015;
+export const CURRENT_RELEASE_VERSION: string = '1.2.4';
+export const CURRENT_RELEASE_VERSION_CODE: number = 1001016;
 
 export interface ReleaseNotePage {
   id: string;
@@ -16,7 +16,7 @@ export interface ReleaseNotePage {
 
 /** One-line summary shown under the version in the 1.1.6+ 「新功能」 list. */
 export function releaseHeadline(version: string): string {
-  if (version === CURRENT_RELEASE_VERSION) { return '新增 Windows 主机时，默认在连接时输入凭据。'; }
+  if (version === CURRENT_RELEASE_VERSION || version === '1.2.3') { return '新增 Windows 主机时，默认在连接时输入凭据。'; }
   if (version === '1.2.1') { return '开源免费版：全部远程连接协议与基础功能。'; }
   if (version === '1.2.0') { return '全新视觉默认开启，SSH 与 PC 体验全面打磨。'; }
   if (version === '1.1.6') { return 'RDP 会话内传文件、VNC 多显示器切换、竖屏会话更顺手，连接、终端与设置体验全面打磨。'; }
@@ -24,7 +24,7 @@ export function releaseHeadline(version: string): string {
 }
 
 export function pagesForReleasedVersion(version: string): ReleaseNotePage[] {
-  if (version === CURRENT_RELEASE_VERSION) { return currentReleasePages(); }
+  if (version === CURRENT_RELEASE_VERSION || version === '1.2.3') { return currentReleasePages(); }
   if (version === '1.2.1') { return release121Pages(); }
   if (version === '1.2.0') { return release120Pages(); }
   if (version === '1.1.6') { return release116Pages(); }

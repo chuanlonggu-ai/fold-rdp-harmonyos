@@ -13,7 +13,7 @@ function containsPage(pages: ReleaseNotePage[], id: string): boolean {
 export default function releaseNotesRegistryTest(): void {
   describe('ReleaseNotesRegistry', (): void => {
     it('lists_the_current_fold_release_notes', 0, (): void => {
-      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.3');
+      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.4');
       const pages: ReleaseNotePage[] = pagesForReleasedVersion(CURRENT_RELEASE_VERSION);
       expect(pages.length).assertEqual(1);
       expect(currentReleasePageCount()).assertEqual(1);
