@@ -167,7 +167,7 @@ export function harmonyShortcutDeviceClass(
 
 export function harmonyShortcutProtocols(): HarmonyShortcutProtocol[] {
   // SSH supports physical terminal chords; it intentionally has no media subscription.
-  return ['rdp', 'rustdesk', 'ssh', 'vnc', 'moonlight'];
+  return ['rdp', 'ssh', 'vnc', 'moonlight'];
 }
 
 export function harmonyShortcutDeviceClasses(): HarmonyShortcutDeviceClass[] {

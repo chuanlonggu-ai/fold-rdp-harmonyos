@@ -1321,7 +1321,7 @@ static void EnsureExtensionsLoaded() {
 
         // 注册所有协议适配器
         registerFreeRdpAdapter();
-        registerRustDeskBridge();
+        // This release does not expose a RustDesk session adapter.
         registerSshAdapter();
         registerVncAdapter();
 

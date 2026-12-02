@@ -1,5 +1,5 @@
 import { settleBeforeLoop } from '../../common/AnimationLoop';
-import { curves } from '@kit.ArkUI';
+import { curves, window } from '@kit.ArkUI';
 import { AppConfig, buildDark, buildLight, Palette } from '../../common/Theme';
 import { appUiOnAccentText } from '../../common/AppUiColorPolicy';
 import { GuideContentPage } from '../../services/GuideContentRegistry';
@@ -53,6 +53,56 @@ export struct GuideShowcase {
   /** Angle of the slowly turning orbit around each hero (render-thread animation, started once). */
   @State orbit: number = 0;
   private controller: SwiperController = new SwiperController();
+
+  // System sheets already place their content inside the usable area.
+  @State private contentInsets: Padding = {};
+  private guideWindow?: window.Window;
+  private guideArea?: Area;
+  private readonly onAvoidChange = (event: window.AvoidAreaOptions): void => {
+    if (event.type === window.AvoidAreaType.TYPE_SYSTEM || event.type === window.AvoidAreaType.TYPE_CUTOUT ||
+      event.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
+      this.updateContentInsets();
+    }
+  };
+
+  private updateContentInsets(): void {
+    const area = this.guideArea;
+    const win = this.guideWindow;
+    if (!area || !win) { return; }
+    const ui = this.getUIContext();
+    const x = Number(area.globalPosition.x);
+    const y = Number(area.globalPosition.y);
+    const right = x + Number(area.width);
+    const bottom = y + Number(area.height);
+    let topInset = 0;
+    let bottomInset = 0;
+    let leftInset = 0;
+    let rightInset = 0;
+    for (const type of [window.AvoidAreaType.TYPE_SYSTEM, window.AvoidAreaType.TYPE_CUTOUT,
+      window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR]) {
+      try {
+        const avoid = win.getWindowAvoidArea(type);
+        if (avoid.topRect.height > 0) {
+          topInset = Math.max(topInset, ui.px2vp(avoid.topRect.top + avoid.topRect.height) - y);
+        }
+        if (avoid.leftRect.width > 0) {
+          leftInset = Math.max(leftInset, ui.px2vp(avoid.leftRect.left + avoid.leftRect.width) - x);
+        }
+        if (avoid.rightRect.width > 0) {
+          rightInset = Math.max(rightInset, right - ui.px2vp(avoid.rightRect.left));
+        }
+        if (avoid.bottomRect.height > 0) {
+          bottomInset = Math.max(bottomInset, bottom - ui.px2vp(avoid.bottomRect.top));
+        }
+      } catch (_) { /* A window mode may not provide every avoid-area type. */ }
+    }
+    this.contentInsets = { top: topInset, right: rightInset, bottom: bottomInset, left: leftInset };
+  }
+
+  aboutToDisappear(): void {
+    try { this.guideWindow?.off('avoidAreaChange', this.onAvoidChange); } catch (_) { /* Window closed. */ }
+    this.guideWindow = undefined;
+  }
 
   aboutToAppear(): void {
     setTimeout((): void => {
@@ -180,7 +230,8 @@ export struct GuideShowcase {
         this.points(page, false, at)
       }.width('100%').padding({ left: 24, right: 24, top: 8, bottom: 16 }).alignItems(HorizontalAlign.Center)
       .constraintSize({ maxWidth: 520 })
-    }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Center).edgeEffect(EdgeEffect.None)
+    }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Center)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
   }
 
   @Builder private wideSlide(page: GuideContentPage, at: number) {
@@ -207,7 +258,8 @@ export struct GuideShowcase {
           .animation({ duration: 420, delay: 60, curve: Curve.FastOutSlowIn })
           this.points(page, true, at)
         }.alignItems(HorizontalAlign.Start).width('100%')
-      }.layoutWeight(1.15).height('100%').scrollBar(BarState.Off).align(Alignment.Center).edgeEffect(EdgeEffect.None)
+      }.layoutWeight(1.15).height('100%').scrollBar(BarState.Off).align(Alignment.Center)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     }.width('100%').height('100%').padding({ left: this.embedded ? 20 : 40, right: this.embedded ? 20 : 40,
       top: 4, bottom: 4 })
   }
@@ -273,7 +325,7 @@ export struct GuideShowcase {
             if (this.wide()) { this.wideSlide(page, at) } else { this.narrowSlide(page, at) }
           }, (page: GuideContentPage): string => page.id + (this.wide() ? ':w' : ':n'))
         }
-        .loop(false).indicator(false).duration(320).curve(Curve.FastOutSlowIn)
+        .loop(false).effectMode(EdgeEffect.Spring).indicator(false).duration(320).curve(Curve.FastOutSlowIn)
         .onChange((at: number): void => { this.index = at; })
         .layoutWeight(1).width('100%')
         if (this.wide()) {
@@ -305,13 +357,24 @@ export struct GuideShowcase {
           }.width('100%').padding({ left: 24, right: 24, top: 8, bottom: this.embedded ? 30 : 28 })
           .constraintSize({ maxWidth: 520 })
         }
-      }.width('100%').height('100%')
+      }.width('100%').height('100%').padding(this.contentInsets)
     }
     .width('100%').height('100%').clip(true)
     .backgroundColor(this.embedded ? this.pal().sheetBg : this.pal().bg)
     .focusable(true).defaultFocus(true)
     .onKeyEvent((event: KeyEvent): void => { this.handleKey(event); })
     .onAreaChange((_old: Area, area: Area): void => {
+      if (!this.embedded) {
+        this.guideArea = area;
+        if (!this.guideWindow) {
+          try {
+            const win = window.findWindow(this.getUIContext().getWindowName());
+            win.on('avoidAreaChange', this.onAvoidChange);
+            this.guideWindow = win;
+          } catch (_) { /* Retry when the window layout is ready. */ }
+        }
+        this.updateContentInsets();
+      }
       const width: number = Number(area.width);
       if (width > 0 && Math.abs(width - this.areaWidth) > 1) { this.areaWidth = width; }
     })

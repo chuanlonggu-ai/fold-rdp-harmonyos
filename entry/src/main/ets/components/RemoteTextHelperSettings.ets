@@ -93,7 +93,7 @@ export struct RemoteTextHelperSettings {
       Button(this.expanded ? '收起焦点辅助设置' : '配置远端焦点辅助（可选）')
         .fontColor(this.accent).backgroundColor(Color.Transparent).padding(0)
         .onClick((): void => { this.expanded = !this.expanded; })
-      Text('SSH 直接使用终端光标。RDP、RustDesk、VNC 和 Moonlight 可通过免费宿主辅助提供输入框位置；未配置时仍可手动或使用点击兼容模式。')
+      Text('SSH 直接使用终端光标。RDP、VNC 和 Moonlight 可通过免费宿主辅助提供输入框位置；未配置时仍可手动或使用点击兼容模式。')
         .fontSize(12).fontColor(this.subtext()).width('100%')
       if (this.expanded) {
         Text('在远端实际被捕获的用户桌面启动焦点辅助，授予系统无障碍权限并登记桌面范围。辅助只发送输入框和光标位置，不发送输入正文。')

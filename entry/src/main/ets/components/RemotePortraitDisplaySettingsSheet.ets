@@ -229,8 +229,7 @@ export struct RemotePortraitDisplaySettingsSheet {
           Column() {
             this.protocolRow('rdp', 'RDP', '远端桌面竖屏 fit 与侧栏翻转')
             this.divider()
-            this.protocolRow('rustdesk', 'RustDesk', '本机窗口竖屏；不改变被控手机方向')
-            this.divider()
+
             this.protocolRow('vnc', 'VNC', 'VNC 画面竖屏 fit 与侧栏翻转')
             this.divider()
             this.protocolRow('moonlight', 'Moonlight', '串流画面竖屏 fit 与侧栏翻转')

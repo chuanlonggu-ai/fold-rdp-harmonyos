@@ -72,7 +72,7 @@ RDP_TEST_CASE(vnc_plain_session_requires_a_provider_even_for_loopback_and_tailne
         std::string error;
         RDP_ASSERT(!transport.connect(config, error));
         RDP_ASSERT(!transport.isOpen());
-        RDP_ASSERT(error == "E-VNC-MESH-REQUIRED");
+        RDP_ASSERT(error == "E-VNC-MESH-service");
     }
 }
 

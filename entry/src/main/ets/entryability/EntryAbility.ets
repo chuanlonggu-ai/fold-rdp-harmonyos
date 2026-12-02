@@ -259,8 +259,6 @@ export default class EntryAbility extends UIAbility {
     } catch (err) {
       hilog.error(DOMAIN, TAG, '初始化失败: %{public}s', JSON.stringify(err));
     }
-    // 提取 rustdesk_helper 到沙箱并配置 IPC 路径
-    this.extractAndSetupHelper();
     hilog.info(DOMAIN, TAG, 'Ability onCreate');
   }
 

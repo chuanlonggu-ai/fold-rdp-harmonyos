@@ -486,5 +486,5 @@ export function remoteVideoSessionBusyMessage(active: ActiveRemoteSessionRecord 
   const name: string = active.protocol === RemoteProtocol.rdp ? 'RDP' :
     (active.protocol === RemoteProtocol.vnc ? 'VNC' : 'RustDesk');
   const label: string = activeLabel.trim().length > 0 ? '「' + activeLabel.trim() + '」的 ' : '';
-  return label + name + ' 会话还在运行。目前同一时间只能打开一个远程画面（RDP、RustDesk、VNC），请先断开它再连接。';
+  return label + name + ' 会话还在运行。目前同一时间只能打开一个远程画面（RDP、VNC），请先断开它再连接。';
 }

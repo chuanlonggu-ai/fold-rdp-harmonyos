@@ -658,7 +658,7 @@ export struct AboutSettingsSheet {
       Scroll() {
         Column() {
           this.policySection('我们处理的信息',
-            '账号信息、主机配置、远程连接凭据、SSH 私钥、TOTP 密钥、RustDesk 中继配置和应用偏好。' +
+            '账号信息、主机配置、远程连接凭据、SSH 私钥、TOTP 密钥、中继配置和应用偏好。' +
             '远程画面与输入用于当前会话；你主动截取的画面、导出文件和诊断记录可保存到本机。')
           this.policySection('权限用途',
             '网络权限用于连接目标主机；在 RDP 会话中启用剪贴板共享后，复制的内容可传到另一端；' +
@@ -675,7 +675,7 @@ export struct AboutSettingsSheet {
             '完整备份含敏感数据，请妥善保管导出的文件。主密码丢失后无法恢复已加密数据，请自行妥善保存。')
           this.policySection('第三方共享',
             '本应用不集成广告 SDK，不出售个人信息。华为账号与云空间服务由华为官方 Kit 提供；' +
-            'RustDesk 中继服务器由你自行选择。')
+            '远程主机和网关由你自行选择。')
           this.policySection('联系我们',
             '如需查询、更正或删除数据，或反馈隐私问题，请发送邮件至 153882928@qq.com。')
 
@@ -725,34 +725,11 @@ export struct AboutSettingsSheet {
             this.openUrl('https://lijiong.online/2026/06/22/RDP%E8%AE%BE%E7%BD%AE%E6%8C%87%E5%8D%97/');
           })
 
-          // RustDesk 部署教程 (可点击链接)
-          Column() {
-            Text('RustDesk 部署教程')
-              .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.pal().text)
-              .fontFamily(this.font()).width('100%').margin({ bottom: 4 })
-            Text('自建 RustDesk 中继服务器，告别公共服务器延迟与限制')
-              .fontSize(12).fontColor(this.pal().text3).lineHeight(18)
-              .fontFamily(this.font()).width('100%')
-          }
-          .alignItems(HorizontalAlign.Start).width('100%')
-          .padding({ left: 14, right: 14, top: 14, bottom: 14 })
-          .borderRadius(16).backgroundColor(this.pal().surface)
-          .margin({ bottom: 12 })
-          .onClick((): void => {
-            this.openUrl('https://lijiong.online/2026/06/22/RustDesk%E8%87%AA%E5%BB%BA%E6%9C%8D%E5%8A%A1%E5%99%A8%E6%95%99%E7%A8%8B/');
-          })
-
           this.preReqSection('Windows RDP 前置操作',
             '1. 右键"此电脑" → "属性" → "远程桌面"，开启"启用远程桌面"。\n' +
             '2. 确保 Windows 是支持远程桌面主机的版本，并为允许登录的账户设置强密码。\n' +
             '3. 局域网连接记录主机地址；外网访问优先使用 VPN，不建议直接暴露 3389 端口。\n' +
             '4. 保持网络级别身份验证（NLA）开启，并在首次连接时核对证书。')
-
-          this.preReqSection('RustDesk 前置操作',
-            '1. 在目标设备（Windows/macOS/Linux）安装并启动 RustDesk 被控端。\n' +
-            '2. 打开 RustDesk 查看远程 ID 和一次性密码（或设置永久密码）。\n' +
-            '3. 如果使用自建中继服务器，请在中继页填入 ID/Rendezvous/API 服务器地址和 Key。\n' +
-            '4. 首次连接可能需要目标端手动确认。')
 
           this.preReqSection('SSH 前置操作',
             '1. 确保目标主机已开启 SSH 服务（Linux/macOS 默认支持，Windows 需安装 OpenSSH Server）。\n' +

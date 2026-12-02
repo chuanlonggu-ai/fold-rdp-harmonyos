@@ -1,7 +1,7 @@
 import { ActiveRemoteSessionRecord, remoteVideoSessionBusyMessage } from './ActiveRemoteSessionRegistry';
 
 /**
- * 同时打开的远程画面（RDP、RustDesk、VNC）数量上限：PC 4 个（多窗口）、平板 2 个（左右分屏）、手机 1 个（与以前一样）。
+ * 同时打开的远程画面（RDP、VNC）数量上限：PC 4 个（多窗口）、平板 2 个（左右分屏）、手机 1 个（与以前一样）。
  * 原生层支持多个画面会话并存；上限由 ExtensionLoader.connect() 在发起原生连接前检查。
  */
 
@@ -33,8 +33,8 @@ export function remotePictureSessionLimitMessage(limit: number, active: ActiveRe
   if (limit <= 1) {
     const busy: string = remoteVideoSessionBusyMessage(active, hostId, activeLabel);
     return busy !== '' ? busy :
-      '已有远程画面（RDP、RustDesk、VNC）在运行。本设备同一时间只能打开一个，请先断开它再连接。';
+      '已有远程画面（RDP、VNC）在运行。本设备同一时间只能打开一个，请先断开它再连接。';
   }
-  return '已经同时打开 ' + limit.toString() + ' 个远程画面（RDP、RustDesk、VNC），本设备最多 ' +
+  return '已经同时打开 ' + limit.toString() + ' 个远程画面（RDP、VNC），本设备最多 ' +
     limit.toString() + ' 个。请先关闭一个再连接。';
 }

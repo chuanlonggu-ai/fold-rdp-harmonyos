@@ -24,6 +24,7 @@ using Key = std::array<unsigned char, 32>;
 struct Request {
     std::condition_variable changed;
     bool done = false;
+    std::string reason;
     uint16_t port = 0;
     Key client{}, server{};
     ~Request() {
@@ -109,18 +110,23 @@ void SetPublisher(Publisher publish) {
     }
 }
 
-void Complete(const std::string& id, uint16_t port, const std::string& client, const std::string& server) {
+void Complete(const std::string& id, uint16_t port, const std::string& client, const std::string& server,
+              const std::string& reason) {
     std::lock_guard<std::mutex> lock(mutex);
     const auto it = pending.find(id);
     if (it == pending.end() || it->second->done) return;
     auto& request = *it->second;
     if (port && decode(client, request.client) && decode(server, request.server) &&
         CRYPTO_memcmp(request.client.data(), request.server.data(), request.client.size()) != 0) request.port = port;
+    if (!port && (reason == "device" || reason == "grant" || reason == "timeout" ||
+                  reason == "port" || reason == "service")) request.reason = "E-VNC-MESH-" + reason;
     request.done = true;
     request.changed.notify_one();
 }
 
-int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::function<bool()>& cancelled) {
+int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::function<bool()>& cancelled,
+         std::string* failure) {
+    if (failure) *failure = "E-VNC-MESH-REQUIRED";
     if (!host || !*host || strnlen(host, 256) > 255 || !port || !timeoutMs || (cancelled && cancelled())) return -1;
     for (const char* p = host; *p; ++p) {
         if (static_cast<unsigned char>(*p) < 0x21 || *p == '/' || *p == '@' || *p == '\\') return -1;
@@ -136,7 +142,10 @@ int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::functio
     Publisher publish;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!publisher || pending.size() >= 32) return -1;
+        if (!publisher || pending.size() >= 32) {
+            if (failure) *failure = "E-VNC-MESH-service";
+            return -1;
+        }
         publish = publisher;
         if (!pending.emplace(id, request).second) return -1;
     }
@@ -153,8 +162,36 @@ int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::functio
         }
         pending.erase(id);
     }
-    if (!dispatched || !request->port || Clock::now() >= deadline || (cancelled && cancelled())) return -1;
+    if (!dispatched || !request->port || Clock::now() >= deadline || (cancelled && cancelled())) {
+        if (failure) {
+            if (!dispatched) *failure = "E-VNC-MESH-service";
+            else if (!request->reason.empty()) *failure = request->reason;
+            else if (Clock::now() >= deadline) *failure = "E-VNC-MESH-timeout";
+        }
+        return -1;
+    }
     return connectLoopback(*request, deadline, cancelled);
+}
+std::string ProbeVncBanner(const char* host, uint16_t port, uint32_t timeoutMs) {
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    std::string failure;
+    const int fd = Dial(host, port, timeoutMs, {}, &failure);
+    if (fd < 0) return failure;
+    char banner[12]{};
+    size_t used = 0;
+    while (used < sizeof(banner) && waitSocket(fd, POLLIN, deadline, {})) {
+        const ssize_t n = recv(fd, banner + used, sizeof(banner) - used, MSG_DONTWAIT);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (n <= 0) break;
+        used += size_t(n);
+    }
+    close(fd);
+    const auto digits = [](const char* p) {
+        return std::all_of(p, p + 3, [](char c) { return c >= '0' && c <= '9'; });
+    };
+    if (used == sizeof(banner) && memcmp(banner, "RFB ", 4) == 0 && digits(banner + 4) &&
+        banner[7] == '.' && digits(banner + 8) && banner[11] == '\n') return "rfb";
+    return "E-VNC-RFB-GREETING";
 }
 }
 

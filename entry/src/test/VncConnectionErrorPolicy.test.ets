@@ -3,6 +3,14 @@ import { diagnoseVncConnectionError } from '../main/ets/services/VncConnectionEr
 
 export default function vncConnectionErrorPolicyTest(): void {
   describe('VncConnectionErrorPolicy', (): void => {
+    it('guides_mesh_failures_through_network_address_and_optional_device_consent', 0, (): void => {
+      const diagnosis = diagnoseVncConnectionError('E-VNC-MESH-REQUIRED');
+      expect(diagnosis.code).assertEqual('E-VNC-MESH-REQUIRED');
+      expect(diagnosis.detail.indexOf('网络已连接') >= 0).assertTrue();
+      expect(diagnosis.detail.indexOf('组网地址') >= 0).assertTrue();
+      expect(diagnosis.detail.indexOf('若详情显示') >= 0).assertTrue();
+    });
+
     it('diagnoses_mac_plain_vnc_password_rejection', 0, (): void => {
       const diagnosis = diagnoseVncConnectionError('VNC security authentication failed');
       expect(diagnosis.code).assertEqual('E-VNC-AUTH-PASSWORD');

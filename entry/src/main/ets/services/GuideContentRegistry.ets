@@ -94,7 +94,6 @@ export function guideProtocolOptions(): GuideProtocolOption[] {
   return [
     { id: 'all', label: '开始', summary: '主机、设置、安全与排障' },
     { id: 'rdp', label: 'RDP', summary: 'Windows 远程桌面' },
-    { id: 'rustdesk', label: 'RustDesk', summary: '跨平台远控' },
     { id: 'ssh', label: 'SSH / SFTP', summary: '终端与文件' },
     { id: 'vnc', label: 'VNC', summary: '标准兼容远控' },
     { id: 'moonlight', label: 'Moonlight', summary: '低延迟串流' }
@@ -110,7 +109,7 @@ const SHARED_GUIDE_PAGES: GuideContentPage[] = [
     hue: '#4F7CFF',
     title: '一个应用，连接你的所有电脑',
     desc: '远程桌面、服务器终端和游戏串流都在同一个工作台里，手机、平板和鸿蒙 PC 用法一致。',
-    points: ['五种协议：RDP、RustDesk、SSH/SFTP、VNC、Moonlight', '主机、凭据和密钥可选择云同步', '每台设备按自己的屏幕和输入方式排布']
+    points: ['四种协议：RDP、SSH/SFTP、VNC、Moonlight', '主机、凭据和密钥可选择云同步', '每台设备按自己的屏幕和输入方式排布']
   },
   {
     id: 'choose-by-goal',
@@ -120,7 +119,7 @@ const SHARED_GUIDE_PAGES: GuideContentPage[] = [
     hue: '#7B61FF',
     title: '按要做的事选协议',
     desc: '不确定时就照下面选，之后随时可以给同一台电脑再加一种连接方式。',
-    points: ['RDP · 完整的 Windows 桌面', 'RustDesk · 跨平台远程协助', 'SSH / SFTP · 命令行与文件管理', 'VNC · 已经装好 VNC 服务的电脑', 'Moonlight · 游戏与高帧率串流']
+    points: ['RDP · 完整的 Windows 桌面', 'SSH / SFTP · 命令行与文件管理', 'VNC · 已经装好 VNC 服务的电脑', 'Moonlight · 游戏与高帧率串流']
   },
   {
     id: 'home-at-a-glance',
@@ -130,7 +129,7 @@ const SHARED_GUIDE_PAGES: GuideContentPage[] = [
     hue: '#FF8A3D',
     title: '主机一目了然',
     desc: '主页按协议把主机分好类，搜索和在线状态帮你很快找到要连的那一台。',
-    points: ['按协议分类展示，也可以换回传统列表', '搜索名称或地址，按在线、离线筛选', 'RustDesk 主机会自动检测是否在线', '局域网发现：找到附近已开启的远程服务']
+    points: ['按协议分类展示，也可以换回传统列表', '搜索名称或地址，按在线、离线筛选', '局域网发现：找到附近已开启的远程服务']
   },
   {
     id: 'connect-safely',
@@ -140,7 +139,7 @@ const SHARED_GUIDE_PAGES: GuideContentPage[] = [
     hue: '#2BB673',
     title: '第一次连接，先核对身份',
     desc: '远端服务开好后点底部「+」添加主机。首次连接会请你确认对方身份，只信任你能核对的设备。',
-    points: ['RDP / VNC 核对证书，SSH 核对指纹', 'RustDesk 核对被控端，Moonlight 输入配对码', '密码与私钥加密保存在本机']
+    points: ['RDP / VNC 核对证书，SSH 核对指纹', 'Moonlight 输入配对码', '密码与私钥加密保存在本机']
   },
   {
     id: 'security-locks',
@@ -160,7 +159,7 @@ const SHARED_GUIDE_PAGES: GuideContentPage[] = [
     hue: '#00A3A3',
     title: '常用工具都在手边',
     desc: '远程画面的边缘有控制入口，键盘、快捷键、显示和文件传输都从这里打开。',
-    points: ['贴边入口：键盘、组合键、显示与画质', '三指上下滑动滚动，滚轮方向和速度在会话栏里直接调', 'RDP 与 RustDesk 会话里直接收发文件', 'SSH：多标签、SFTP 文件和传输中心']
+    points: ['贴边入口：键盘、组合键、显示与画质', '三指上下滑动滚动，滚轮方向和速度在会话栏里直接调', 'RDP 会话里直接收发文件', 'SSH：多标签、SFTP 文件和传输中心']
   },
   {
     id: 'data-recovery-and-help',
@@ -261,7 +260,7 @@ const GUIDE_LESSONS: GuideLesson[] = [
     id: 'common-first-host', protocol: 'all', devices: ALL_DEVICES, path: '主机列表 → 底部“+”',
     title: '添加并连接第一台主机', summary: '从“+”到首次安全连接',
     steps: [
-      '在主机列表点底部“+”，按用途选择 RDP、RustDesk、SSH、VNC 或 Moonlight。',
+      '在主机列表点底部“+”，按用途选择 RDP、SSH、VNC 或 Moonlight。',
       '填写地址、端口和当前协议要求的凭据；不确定的高级选项先保留默认值。填了内容后关闭或下滑，会先问是否放弃。',
       '保存后点主机卡片连接；首次连接出现证书、指纹、配对码或远端批准时，先在目标设备上核对。',
       '进入会话后只调整影响当前问题的设置；画面、输入和网络设置可分别恢复默认。'
@@ -274,7 +273,7 @@ const GUIDE_LESSONS: GuideLesson[] = [
       '远程桌面默认用触控板映射：单指移动光标、轻点左键、双指轻点右键、三指上下滑动滚动。',
       '开启双指缩放时，双指只用来缩放和移动画面；没开缩放时双指上下滑动也能滚动。',
       '需要键盘或组合键时，点贴边控制柄或会话栏（三指轻点不再打开控制面板）。',
-      '滚得太快或太慢，在会话栏里直接调滚轮方向和速度（RDP 控制中心、RustDesk「鼠标与触控」、VNC「滚轮」），或到“设置 → 显示与交互 → 远程滚轮”。'
+      '滚得太快或太慢，在会话栏里直接调滚轮方向和速度（RDP 控制中心、VNC「滚轮」），或到“设置 → 显示与交互 → 远程滚轮”。'
     ], note: '若手势与远端应用冲突，可在“显示与交互”或协议设置中关闭本地画布缩放。'
   },
   {
@@ -293,7 +292,7 @@ const GUIDE_LESSONS: GuideLesson[] = [
     steps: [
       '从主机卡片发起连接并完成认证后，远程会话进入独立窗口；主工作台仍可继续管理其他主机。',
       '优先使用实体键鼠；组合键、系统快捷键和显示比例由会话顶部工具栏控制。',
-      'RDP、RustDesk 支持时可把本地文件拖入远程画面；SSH 文件请从 SFTP 工作区传输。',
+      'RDP 支持时可把本地文件拖入远程画面；SSH 文件请从 SFTP 工作区传输。',
       '主机卡片支持右键菜单，内容与“⋯”菜单相同；关闭窗口前先用会话内“断开”。'
     ], note: '自由窗口过窄时界面会切换到紧凑布局，但设备仍按 PC 的键鼠行为处理。'
   },
@@ -301,9 +300,9 @@ const GUIDE_LESSONS: GuideLesson[] = [
     id: 'common-workspace', protocol: 'all', devices: ALL_DEVICES, path: '底部栏：主机、密钥、中继',
     title: '整理主机、密钥、2FA 和中继', summary: '知道每类资料放在哪里',
     steps: [
-      '主机列表保存连接入口；右滑或卡片的“⋯”菜单（PC 和全新视觉）可编辑、上锁、检测、多选或删除；搜索覆盖名称、地址和 RustDesk ID。',
+      '主机列表保存连接入口；右滑或卡片的“⋯”菜单（PC 和全新视觉）可编辑、上锁、检测、多选或删除；搜索覆盖名称和地址。',
       '密钥保险库保存 SSH 私钥和 2FA 验证码；可先添加密钥，再从 SSH 主机选择或部署对应公钥。',
-      '中继页管理 RustDesk 中继与 VNC Gateway；测试会分别显示 ID 服务器和中继是否可达。',
+      '中继页管理 VNC Gateway，可检查网关是否可达。',
       '多选后批量删除会先确认；含已上锁的主机或密钥时，统一验证一次身份。'
     ], note: '删除主机不等于删除密钥、证书或远端数据；安全资料在“设置 → 安全”单独管理。'
   },
@@ -602,6 +601,7 @@ const GUIDE_LESSONS: GuideLesson[] = [
 export function guideLessonsFor(device: GuideDevice, protocol: GuideProtocol): GuideLesson[] {
   const lessons: GuideLesson[] = [];
   GUIDE_LESSONS.forEach((lesson: GuideLesson): void => {
+    if (lesson.protocol === 'rustdesk') { return; }
     const deviceMatches: boolean = lesson.devices.indexOf(device) >= 0;
     // “开始” owns the cross-protocol workflow. Once a protocol is selected,
     // show that protocol immediately instead of placing five generic cards in
@@ -633,6 +633,7 @@ export function guideLessonsMatching(device: GuideDevice, query: string): GuideL
   if (words.length === 0) { return []; }
   const lessons: GuideLesson[] = [];
   GUIDE_LESSONS.forEach((lesson: GuideLesson): void => {
+    if (lesson.protocol === 'rustdesk') { return; }
     if (lesson.devices.indexOf(device) < 0) { return; }
     const text: string = [lesson.title, lesson.summary, lesson.path, lesson.note, guideProtocolLabel(lesson.protocol)]
       .concat(lesson.steps).join('\n').toLowerCase();
@@ -647,6 +648,7 @@ export function guideLessonsMatching(device: GuideDevice, query: string): GuideL
 export function handsOnUsageGuidePages(): GuideContentPage[] {
   const pages: GuideContentPage[] = [];
   GUIDE_LESSONS.forEach((lesson: GuideLesson): void => {
+    if (lesson.protocol === 'rustdesk') { return; }
     if (lesson.protocol === 'all' && lesson.devices.indexOf('phone') < 0) { return; }
     const desc: string = lesson.steps.length > 0 ? lesson.steps[0] +
       (lesson.note.length > 0 ? ' ' + lesson.note : '') : lesson.summary;

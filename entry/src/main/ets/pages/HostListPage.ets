@@ -829,6 +829,8 @@ import {
   SshPublicKeyInstallResult
 } from '../types/rdpnapi';
 import { SessionConfig } from '../types/rdpnapi';
+import { FoldMeshDialService } from '../services/FoldMeshDialService';
+import { diagnoseVncConnectionError } from '../services/VncConnectionErrorPolicy';
 import {
   ActiveRemoteSessionRegistry,
   ActiveRemoteSessionRecord,
@@ -2182,7 +2184,6 @@ struct HostListPage {
       getContext(this) as common.Context, sshWorkbenchHostIsPc(this.isDesktopDevice));
     this.refreshSshNotificationAuthorization();
     this.sshProxyProfilesReady = this.sshProxyProfiles.init(getContext(this) as common.Context);
-    this.proSync.init(getContext(this) as common.Context);
     // 恢复 TOTP 隐私保护状态 (Preferences 持久化)
     try {
       const prefs = preferences.getPreferencesSync(getContext(this), { name: 'RemoteDesktopAppPrefs' });
@@ -2998,6 +2999,12 @@ struct HostListPage {
     proxyProfile: SshProxyProfileV1): void {
     if (!shouldAcceptHostAddSave(this.addSheetClosing, this.pendingAddSheetConnectHostId)) {
       hilog.info(0x0001, 'HostList', 'ignored repeated SSH add-host save while Sheet is closing');
+      return;
+    }
+    if (host.password.length > 0 && !DataCrypto.getInstance().isReady()) {
+      this.addFlowSaveFailed(DataCrypto.getInstance().isSetupComplete()
+        ? '请先到设置 → 数据安全解锁端到端加密，再保存 SSH 密码'
+        : '请先到设置 → 数据安全启用端到端加密，再保存 SSH 密码', 3000);
       return;
     }
     if (host.protocol !== 'ssh' || proxyProfile.hostId !== host.id ||
@@ -6241,7 +6248,8 @@ struct HostListPage {
     const nextActiveRemoteHostId: string = activeSession === null ? '' : activeSession.hostId;
     const activeSessionChanged: boolean = this.activeRemoteHostId !== nextActiveRemoteHostId;
     this.activeRemoteHostId = nextActiveRemoteHostId;
-    const nextHosts: RemoteHost[] = this.srv.getAllHosts().map(
+    const nextHosts: RemoteHost[] = this.srv.getAllHosts().filter(
+      (host: RemoteHost): boolean => host.protocol !== 'rustdesk').map(
       (host: RemoteHost): RemoteHost => host.runtimeClone());
     const vncViews: VncHostView[] = this.vncHosts.list();
     for (let i = 0; i < vncViews.length; i++) {
@@ -6259,12 +6267,9 @@ struct HostListPage {
     // Relay edits do not necessarily mutate the legacy host endpoint fields.
     // Include the relay snapshot in the render signature so cards rebuild
     // immediately when an idServer/idServerPort changes.
-    const relaySignature: string = JSON.stringify(this.srv.getAllRelays()
-      .map((relay: RustDeskRelayConfig): string => JSON.stringify(
-        [relay.id, relay.idServer, relay.idServerPort.toString()])).sort());
     const nextSignature: string = JSON.stringify(nextHosts.map(
       (host: RemoteHost): string => JSON.stringify(host.toJSON()) + '|' +
-        host.runtimeSecretStateSignature())) + '|relays=' + relaySignature;
+        host.runtimeSecretStateSignature()));
     if (!force && nextSignature === this.hostDataSignature && !activeSessionChanged) { return; }
     this.hostDataSignature = nextSignature;
     this.hosts = nextHosts;
@@ -6939,7 +6944,7 @@ struct HostListPage {
       cards.some((card: HostGroupCardModel): boolean => card.type === type && card.hosts.length > 0);
     if (this.expandedHostGroup !== '' && hasMatches(this.expandedHostGroup)) { return; }
     // In the order the groups are shown: RDP, RustDesk, SSH, VNC, Moonlight, then the rest.
-    const shown: string[] = ['rdp', 'rustdesk', 'ssh', 'vnc', 'moonlight'];
+    const shown: string[] = ['rdp', 'ssh', 'vnc', 'moonlight'];
     const order: string[] = shown.concat(cards.map((card: HostGroupCardModel): string => card.type)
       .filter((type: string): boolean => shown.indexOf(type) < 0));
     const first: string | undefined = order.find((type: string): boolean => hasMatches(type));
@@ -7297,6 +7302,10 @@ struct HostListPage {
   }
 
   private async connectToHost(host: RemoteHost): Promise<void> {
+    if (host.protocol === 'rustdesk') {
+      promptAction.showToast({ message: '此连接方式在当前版本不可用' });
+      return;
+    }
 
     if (!this.pageActive || this.appInBackground) {
       this.clearPendingVncCredentialForRemoteHost(host);
@@ -10589,6 +10598,7 @@ struct HostListPage {
     const pageGeneration: number = this.hostPresencePageGeneration;
     const probeGeneration: number = this.nextHostPresenceProbeGeneration(host.id);
     const startedAt: number = Date.now();
+    let vncResult: string = '';
     try {
       let ok: boolean = false;
       if (host.protocol === 'rdp') {
@@ -10612,18 +10622,27 @@ struct HostListPage {
         if (!endpoint.ok) {
           throw new Error(endpoint.errorCode || 'E-VNC-ENDPOINT-INVALID');
         }
-        const probe: VncCertificateProbePromise | null =
-          dispatchVncCertificateProbeIfAdmitted(
-            endpoint, 3000,
-            (connectHost: string, connectPort: number, serverName: string,
-              timeoutMs: number): VncCertificateProbePromise =>
-              this.loader.probeVncCertificateAsync(
-                connectHost, connectPort, serverName, timeoutMs));
-        if (probe === null) {
-          throw new Error('E-VNC-PROBE-ADMISSION');
+        if (!endpoint.tlsRequired) {
+          if (endpoint.transport !== 'direct_tcp') throw new Error('E-VNC-MESH-GATEWAY');
+          const result = await FoldMeshDialService.probeVnc(endpoint.connectHost, endpoint.connectPort);
+          if (result !== 'rfb') throw new Error(result);
+          ok = true;
+          vncResult = '端口 ' + endpoint.connectPort + ' 已返回 VNC 协议响应';
+        } else {
+          const probe: VncCertificateProbePromise | null =
+            dispatchVncCertificateProbeIfAdmitted(
+              endpoint, 3000,
+              (connectHost: string, connectPort: number, serverName: string,
+                timeoutMs: number): VncCertificateProbePromise =>
+                this.loader.probeVncCertificateAsync(
+                  connectHost, connectPort, serverName, timeoutMs));
+          if (probe === null) {
+            throw new Error('E-VNC-PROBE-ADMISSION');
+          }
+          const info: VncCertificateInfo = await probe;
+          ok = info.ok;
+          if (ok) vncResult = '端口 ' + endpoint.connectPort + ' 已返回 TLS 证书';
         }
-        const info: VncCertificateInfo = await probe;
-        ok = info.ok;
       } else if (host.protocol === 'ssh') {
         if (!this.sshProxyProfilesReady) {
           throw new Error('SSH 连接方式存储不可读');
@@ -10663,7 +10682,7 @@ struct HostListPage {
       this.refreshHostListView(true);
       if (showToast) {
         promptAction.showToast({
-          message: ok ? host.protocol.toUpperCase() + ' 可达 · ' + latencyMs.toString() + ' ms' :
+          message: ok ? (vncResult || host.protocol.toUpperCase() + ' 可达') + ' · ' + latencyMs.toString() + ' ms' :
             host.protocol.toUpperCase() + ' 未检测到主机',
           duration: 1800
         });
@@ -10672,7 +10691,12 @@ struct HostListPage {
       if (!this.isCurrentHostPresenceProbe(host.id, pageGeneration, probeGeneration)) { return; }
       this.setHostPresenceOverride(host.id, 'unknown');
       if (showToast) {
-        promptAction.showToast({ message: host.protocol.toUpperCase() + ' 检测失败', duration: 1800 });
+        if (host.protocol === 'vnc') {
+          const diagnosis = diagnoseVncConnectionError((_err as Error).message || '');
+          this.getUIContext().showAlertDialog({ title: diagnosis.title, message: diagnosis.detail, confirm: { value:'确定', action:(): void => {} } });
+        } else {
+          promptAction.showToast({ message: host.protocol.toUpperCase() + ' 检测失败', duration: 1800 });
+        }
       }
     } finally {
       this.sshPresenceOperationIds.delete(host.id);
@@ -13051,7 +13075,7 @@ struct HostListPage {
     const scope = CloudStore.getInstance().currentScope();
     const now: number = Date.now();
     const targets: RemoteHost[] = this.srv.getAllHosts().filter((host: RemoteHost): boolean => {
-      if (!lanHostUsesDynamicAddressStorage(host)) { return false; }
+      if (host.protocol === 'rustdesk' || !lanHostUsesDynamicAddressStorage(host)) { return false; }
       if (targetHostId !== '' && host.id !== targetHostId) { return false; }
       return force || lanHostNeedsAddressRefresh(
         host, now, DYNAMIC_LAN_ADDRESS_FRESHNESS_MS);
@@ -14065,7 +14089,7 @@ struct HostListPage {
                   this.sidebarTab('远程主机', protocolIcon('rdp'), 0)
                 } else {
                   this.sidebarTab('RDP 远程桌面', protocolIcon('rdp'), 0)
-                  this.sidebarTab('RustDesk', protocolIcon('rustdesk'), 1)
+
                   this.sidebarTab('SSH 终端', protocolIcon('ssh'), 2)
                   this.sidebarTab('VNC 主机', protocolIcon('vnc'), 3)
                 }
@@ -15088,15 +15112,15 @@ struct HostListPage {
     }.width('100%').margin({ bottom: 10 })
   }
 
-  // Tablet/PC rows pair two cards; Moonlight's row keeps a blank slot so every group card
-  // keeps the same width and grid position.
+  // The second row pairs VNC and Moonlight, each with its own detail panel.
   @Builder moonlightGroupedDesktopRow() {
     Column() {
       Row() {
-        this.moonlightGroupTypeCard()
+        this.hostGroupTypeCard(this.hostGroupCardForType('vnc'))
         Blank().width(10)
-        Blank().layoutWeight(1)
+        this.moonlightGroupTypeCard()
       }.width('100%').height(this.hostGroupCardHeight()).alignItems(VerticalAlign.Top)
+      this.hostGroupedDetailPanel(this.hostGroupCardForType('vnc'))
       this.moonlightGroupedDetailPanel()
     }.width('100%').margin({ bottom: 10 })
   }
@@ -15105,13 +15129,12 @@ struct HostListPage {
     Column() {
       if (this.breakpoint === 'sm') {
         this.hostGroupedPhoneGroup('rdp')
-        this.hostGroupedPhoneGroup('rustdesk')
+
         this.hostGroupedPhoneGroup('ssh')
         this.hostGroupedPhoneGroup('vnc')
         this.moonlightGroupedPhoneGroup()
       } else {
-        this.hostGroupedDesktopRow('rdp', 'rustdesk')
-        this.hostGroupedDesktopRow('ssh', 'vnc')
+        this.hostGroupedDesktopRow('rdp', 'ssh')
         this.moonlightGroupedDesktopRow()
       }
     }
@@ -17264,7 +17287,7 @@ struct HostListPage {
           this.settingsSectionDisplayInteraction()
           this.settingsSectionVirtualKeyboard()
           this.settingsSectionRdp()
-          this.settingsSectionRustDesk()
+
           this.settingsSectionSsh()
           this.settingsSectionVnc()
           this.settingsSectionMoonlight()
@@ -17424,7 +17447,7 @@ struct HostListPage {
             Column() {
               Text('隐藏主机卡片敏感信息').fontSize(AppTheme.fontSize.body)
                 .fontWeight(FontWeight.Medium).fontColor(this.pal().text).fontFamily(this.font())
-              Text('隐藏地址、端口、用户名和 RustDesk ID；自定义主机名称仍显示')
+              Text('隐藏地址、端口和用户名；自定义主机名称仍显示')
                 .fontSize(this.settingsModern() ? 12 : 11).fontColor(this.settingsModern() ? this.pal().text2 : this.pal().text3).fontFamily(this.font())
             }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 4 })
             Toggle({ type: ToggleType.Switch, isOn: this.hostCardSensitiveInfoHidden })
@@ -17470,14 +17493,6 @@ struct HostListPage {
         Text('主页与主机列表').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.pal().text3)
           .fontFamily(this.font()).padding({ left: 8, bottom: 8 })
         Column() {
-          this.rustdeskSwitchRow({
-            icon: $r('app.media.icon_laptop'),
-            label: 'RustDesk 在线检测',
-            detail: this.rustdeskPresenceDetectionEnabled ? '打开主页时自动检测非直连主机；卡片仍可手动检测' : '已关闭自动检测，可在主机卡片上手动检测',
-            isOn: this.rustdeskPresenceDetectionEnabled,
-            onToggle: (on: boolean): void => { this.saveRustDeskPresenceDetection(on); }
-          })
-          this.cardDivider()
           Column() {
             Row() {
               Row() { SymbolGlyph($r('sys.symbol.plus_circle_fill')).fontSize(22).fontColor([this.pal().text]) }
@@ -17650,8 +17665,6 @@ struct HostListPage {
           this.protocolStatItemRow(protocolIcon('rdp'), '远程主机', this.hostCount + ' 台')
           this.cardDivider()
           this.protocolStatItemRow(protocolIcon('rdp'), 'RDP 协议', this.rdpCount + ' 台')
-          this.cardDivider()
-          this.protocolStatItemRow(protocolIcon('rustdesk'), 'RustDesk 协议', this.rustdeskCount + ' 台')
           this.cardDivider()
           this.protocolStatItemRow(protocolIcon('ssh'), 'SSH 终端', this.sshCount + ' 台')
           this.cardDivider()
@@ -18535,14 +18548,6 @@ struct HostListPage {
           this.cardActionRow($r('app.media.icon_lock'), 'VNC TLS 证书信任',
             this.vncTrustSummary(),
             (): void => { this.openVncTrustManagerFromSettings(); })
-          this.cardDivider()
-          this.cardActionRow($r('app.media.icon_lock'), 'RustDesk 认证信任',
-            this.rustDeskHosts().length.toString() + ' 台主机',
-            (): void => {
-              this.openSettingsLeafSheet(SETTINGS_SHEET_POPUP, (): void => {
-                this.popupSheetMode = POPUP_SHEET_RUSTDESK_AUTH_TRUST;
-              });
-            })
         }.borderRadius(24).backgroundColor(this.pal().card).backgroundBlurStyle(BlurStyle.Regular)
         .shadow({ radius: 16, color: 'rgba(0,0,0,0.04)', offsetY: 4 })
         .border({ width: 0.5, color: this.pal().cardBorder, style: BorderStyle.Solid })
@@ -18602,7 +18607,7 @@ struct HostListPage {
               });
             })
           this.cardDivider()
-          this.cardActionRow($r('app.media.icon_info'), '连接前准备', 'RDP、RustDesk、SSH、VNC 与 Sunshine',
+          this.cardActionRow($r('app.media.icon_info'), '连接前准备', 'RDP、SSH、VNC 与 Sunshine',
             (): void => {
               this.openSettingsLeafSheet(SETTINGS_SHEET_POPUP, (): void => {
                 this.aboutSheetMode = 3;
@@ -18709,7 +18714,7 @@ struct HostListPage {
     this.settingsSectionVirtualKeyboard()
     this.settingsGroupTitle('连接协议')
     this.settingsSectionRdp()
-    this.settingsSectionRustDesk()
+
     this.settingsSectionSsh()
     this.settingsSectionVnc()
     this.settingsSectionMoonlight()
@@ -19868,7 +19873,7 @@ struct HostListPage {
             }.width('100%').padding(12).borderRadius(12)
               .backgroundColor(this.pal().surface).margin({ bottom: 8 })
           }
-          ForEach(cloudSyncSelectableTables(), (table: string) => {
+          ForEach(cloudSyncSelectableTables().filter((table: string): boolean => table !== 'rustdeskrelays'), (table: string) => {
             Row() {
               Checkbox().select(this.cloudSyncSelectedTables.indexOf(table) >= 0).selectedColor(this.accentColor)
                 .onChange((): void => {
@@ -20001,7 +20006,7 @@ struct HostListPage {
                 : '连接配置与个性化设置；不含密码、私钥、2FA、登录令牌、SSH/RDP 设备信任和 VNC trust marker')
               : (this.cloudSyncStep === CLOUD_SYNC_SHEET_RESTORE_CONFIRM
                 ? this.localRestorePreviewSummary()
-                : '主机、RDP 凭据、RustDesk 中继、SSH 密钥、2FA、加密参数和个性化设置'))
+                : '主机、中继配置、RDP 凭据、SSH 密钥、2FA、加密参数和个性化设置'))
               .fontSize(12).fontColor(this.pal().text3).fontFamily(this.font()).lineHeight(19).margin({ top: 5 })
           }.width('100%').padding(14).borderRadius(14).backgroundColor(this.pal().surface).margin({ top: 18 })
           if (this.cloudSyncError !== '') {
@@ -20300,7 +20305,7 @@ struct HostListPage {
         Text('⚠️ 确定要重置加密吗?')
           .fontSize(15).fontWeight(FontWeight.Bold).fontColor(this.pal().danger)
           .width('100%').margin({ bottom: 10 }).fontFamily(this.font())
-        Text('将清空本机当前账号的加密数据：主机密码、SSH 私钥与口令、2FA 密钥、RDP 凭据密码、RustDesk 中继密钥、VNC 密码与令牌，此操作不可恢复。\n主机地址、端口、用户名、分组、显示设置和 SSH/RDP 设备信任会保留（VNC 证书需重新确认），之后可重新填写密码或重新导入密钥。\n云端和其他设备的数据不会被清空：这些数据的上传会暂停，直到你在“云同步”中明确选择以本机为准覆盖云端。')
+        Text('将清空本机当前账号的加密数据：主机密码、SSH 私钥与口令、2FA 密钥、RDP 凭据密码、中继密钥、VNC 密码与令牌，此操作不可恢复。\n主机地址、端口、用户名、分组、显示设置和 SSH/RDP 设备信任会保留（VNC 证书需重新确认），之后可重新填写密码或重新导入密钥。\n云端和其他设备的数据不会被清空：这些数据的上传会暂停，直到你在“云同步”中明确选择以本机为准覆盖云端。')
           .fontSize(12).fontColor(this.pal().text2).fontFamily(this.font())
           .width('100%').margin({ bottom: 16 })
         Row() {
@@ -22213,7 +22218,7 @@ struct HostListPage {
           // 协议选择
           Row() {
             this.protoBtn('RDP', 'rdp', 3389)
-            this.protoBtn('RustDesk', 'rustdesk', 21116)
+
             this.protoBtn('VNC', 'vnc', 5900)
             this.protoBtn('SSH', 'ssh', 22)
           }.width('100%').margin({ bottom: 12 })
@@ -23733,7 +23738,7 @@ struct HostListPage {
       }.width('100%').alignItems(HorizontalAlign.Center).margin({ bottom: 24 })
       Row() {
         this.statItem('RDP', this.rdpCount, this.accentColor)
-        this.statItem('RustDesk', this.rustdeskCount, this.pal().success)
+
         this.statItem('SSH', this.sshCount, this.pal().editColor)
       }.width('90%').justifyContent(FlexAlign.SpaceEvenly).margin({ bottom: 24 })
       if (this.appCloneLocalOnly) {

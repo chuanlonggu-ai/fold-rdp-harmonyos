@@ -2,10 +2,10 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "name": "Fold-RDP-1.2.10-1001024",
-  "documentNamespace": "https://github.com/chuanlonggu-ai/fold-rdp-harmonyos/spdx/1.2.10-1001024",
+  "name": "Fold-RDP-1.2.13-1001027",
+  "documentNamespace": "https://github.com/chuanlonggu-ai/fold-rdp-harmonyos/spdx/1.2.13-1001027",
   "creationInfo": {
-    "created": "2026-12-02T01:50:33Z",
+    "created": "2026-12-02T16:06:39Z",
     "creators": [
       "Tool: scripts/generate_sbom.ps1",
       "Organization: RemoteDeskHarmonyOS"
@@ -15,8 +15,8 @@
     {
       "name": "折屏远程桌面",
       "SPDXID": "SPDXRef-Package-RemoteDeskHarmonyOS",
-      "versionInfo": "1.2.10",
-      "downloadLocation": "https://github.com/chuanlonggu-ai/fold-rdp-harmonyos/tree/v1.2.10",
+      "versionInfo": "1.2.13",
+      "downloadLocation": "https://github.com/chuanlonggu-ai/fold-rdp-harmonyos/tree/v1.2.13",
       "filesAnalyzed": false,
       "licenseConcluded": "AGPL-3.0-or-later",
       "licenseDeclared": "AGPL-3.0-or-later",

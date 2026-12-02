@@ -22,7 +22,7 @@ import {
 } from '../services/RemoteWheelPreferencePolicy';
 import { SettingsSavedBadge } from './SettingsSavedBadge';
 
-const ALL_PROTOCOLS: RemoteWheelProtocol[] = ['rdp', 'rustdesk', 'ssh', 'vnc', 'moonlight'];
+const ALL_PROTOCOLS: RemoteWheelProtocol[] = ['rdp', 'ssh', 'vnc', 'moonlight'];
 const SPEED_PRESETS: number[] = [50, 100, 150, 200];
 
 function protocolTitle(protocol: RemoteWheelProtocol): string {
@@ -254,8 +254,7 @@ export struct RemoteWheelDirectionSettingsSheet {
       Column() {
         this.protocolRow('rdp')
         this.divider()
-        this.protocolRow('rustdesk')
-        this.divider()
+
         this.protocolRow('ssh')
         this.divider()
         this.protocolRow('vnc')

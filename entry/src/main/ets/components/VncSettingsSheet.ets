@@ -344,7 +344,7 @@ export struct VncSettingsSheet {
     if (this.mode === SETTINGS_SHEET_VNC_SECURITY) { return '安全策略不替代服务器能力协商'; }
     if (this.mode === SETTINGS_SHEET_VNC_TRUST) { return 'VNC trust 独立于 RDP 证书和 SSH 主机指纹'; }
     if (this.mode === SETTINGS_SHEET_VNC_HOSTS) { return '主机记录不会进入 remotehosts'; }
-    return 'VNC Gateway 与 RustDesk 中继分属不同 owner';
+    return '管理 VNC 网关与转发端点';
   }
 
   /** `problem` is read while rendering, so its hint follows the typed text. */
@@ -753,7 +753,7 @@ export struct VncSettingsSheet {
         .borderRadius(11).backgroundColor(this.accentColor).fontColor(appUiOnAccentText(this.accentColor))
         .onClick((): void => { if (hosts) { this.onOpenHostManager(); } else { this.onOpenGatewayManager(); } })
       if (!settingsVisualIsModern(this.visualStyle)) {
-        Text(hosts ? '不会写入 remotehosts' : '不会写入 rustdeskrelays；卡片会标出 VNC Gateway')
+        Text(hosts ? '不会写入 remotehosts' : '网关卡片会标出 VNC Gateway')
           .fontSize(11).fontColor(this.pal().text3).margin({ top: 10 })
       }
     }.width('100%')

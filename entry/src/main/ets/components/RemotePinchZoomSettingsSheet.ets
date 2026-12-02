@@ -11,7 +11,7 @@ import {
 } from '../services/RemotePinchZoomPreferencePolicy';
 import { SettingsSavedBadge } from './SettingsSavedBadge';
 
-const ALL_PROTOCOLS: RemotePinchZoomProtocol[] = ['rdp', 'rustdesk', 'ssh', 'vnc', 'moonlight'];
+const ALL_PROTOCOLS: RemotePinchZoomProtocol[] = ['rdp', 'ssh', 'vnc', 'moonlight'];
 
 @Component
 export struct RemotePinchZoomSettingsSheet {
@@ -151,7 +151,7 @@ export struct RemotePinchZoomSettingsSheet {
       Scroll() {
         Column() {
           Text('开关只响应触屏手指。实体触控板、滚轮和协议原生输入保持原路径；' +
-            'RustDesk 本地缩放与远端 App 原生触控缩放互斥。改动会立即保存。')
+            '改动会立即保存。')
             .fontSize(12).fontColor(this.pal().text2).fontFamily(AppTheme.fontFamily)
             .lineHeight(18).width('100%').padding(13)
             .borderRadius(12).backgroundColor(this.pal().surface).margin({ bottom: 14 })
@@ -168,8 +168,7 @@ export struct RemotePinchZoomSettingsSheet {
           Column() {
             this.protocolRow('rdp', 'RDP', '画布捏合、双指移动与放大后光标跟随')
             this.divider()
-            this.protocolRow('rustdesk', 'RustDesk', '本地画布缩放；开启时关闭远端 App TouchScale')
-            this.divider()
+
             this.protocolRow('ssh', 'SSH 终端', '捏合调整终端字号；不影响 SFTP 文件列表')
             this.divider()
             this.protocolRow('vnc', 'VNC', '画布捏合、双指移动与放大后光标跟随')

@@ -98,6 +98,16 @@ constexpr bool moonlightProductAudioContractAllows(
         (!audioEnabled || layout == MoonlightStreamAudioLayout::Stereo);
 }
 
+inline bool parseMoonlightProductEncryption(const std::string& value,
+                            MoonlightStreamEncryptionPolicy& output) noexcept {
+    if (value == "required") { output = MoonlightStreamEncryptionPolicy::Required; return true; }
+    if (value == "auto") { output = MoonlightStreamEncryptionPolicy::Auto; return true; }
+    if (value == "compatible") {
+        output = MoonlightStreamEncryptionPolicy::Compatible; return true;
+    }
+    return false;
+}
+
 constexpr bool moonlightProductStreamingPolicyAllows(
     MoonlightStreamLatencyMode latencyMode,
     MoonlightStreamEncryptionPolicy encryptionPolicy) noexcept {

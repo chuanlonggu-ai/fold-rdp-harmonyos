@@ -47,7 +47,6 @@ const ENTRIES: SettingsSearchEntry[] = [
   entry(SETTINGS_SECTION_APPEARANCE, '环境光调节光效', '沉浸光感 光感 环境光 玻璃'),
   entry(SETTINGS_SECTION_APPEARANCE, '隐藏主机卡片敏感信息', '隐私 地址 用户名 端口 隐藏 卡片'),
   // 主页与主机列表
-  entry(SETTINGS_SECTION_HOME, 'RustDesk 在线检测', '在线 状态 检测 离线'),
   entry(SETTINGS_SECTION_HOME, '添加主机样式', '加号 添加入口 fab 新版 经典'),
   entry(SETTINGS_SECTION_HOME, '按主机类型分组', '分组卡片 主机分组 协议分组'),
   // 云同步
@@ -90,15 +89,6 @@ const ENTRIES: SettingsSearchEntry[] = [
   entry(SETTINGS_SECTION_RDP, '性能监视与诊断日志', '诊断 帧率 延迟 gfx'),
   entry(SETTINGS_SECTION_RDP, '文件共享盘', '驱动器 共享文件夹 tsclient 文件'),
   entry(SETTINGS_SECTION_RDP, 'Windows 凭据', '账号 密码 凭据 登录信息', 'rdp.credentials'),
-  // RustDesk
-  entry(SETTINGS_SECTION_RUSTDESK, 'RustDesk 图像质量', '画质 速度 清晰'),
-  entry(SETTINGS_SECTION_RUSTDESK, 'RustDesk 编码', 'codec h264 h265 vp8 vp9 av1'),
-  entry(SETTINGS_SECTION_RUSTDESK, 'RustDesk 操控方式', '触控板 触控 键鼠'),
-  entry(SETTINGS_SECTION_RUSTDESK, '允许隐私模式', '黑屏 隐私 隐藏远端屏幕'),
-  entry(SETTINGS_SECTION_RUSTDESK, 'RustDesk 远端音频', '声音 音频'),
-  entry(SETTINGS_SECTION_RUSTDESK, '远端应用双指缩放', 'touchscale 双指 缩放'),
-  entry(SETTINGS_SECTION_RUSTDESK, '显示连接诊断信息', '诊断 延迟 帧率 码率'),
-  entry(SETTINGS_SECTION_RUSTDESK, 'LAN 发现', '局域网 扫描 发现设备'),
   // SSH 终端
   entry(SETTINGS_SECTION_SSH, '管理 SSH 主机', 'ssh 主机 服务器'),
   entry(SETTINGS_SECTION_SSH, 'SSH 密钥保险库', '私钥 密钥 key', 'ssh.keys'),
@@ -136,7 +126,6 @@ const ENTRIES: SettingsSearchEntry[] = [
   entry(SETTINGS_SECTION_SECURITY, 'SSH 主机指纹', '指纹 known_hosts 信任'),
   entry(SETTINGS_SECTION_SECURITY, 'RDP 证书信任', '证书 信任 windows'),
   entry(SETTINGS_SECTION_SECURITY, 'VNC TLS 证书信任', '证书 信任 tls'),
-  entry(SETTINGS_SECTION_SECURITY, 'RustDesk 认证信任', '认证 信任 设备'),
   entry(SETTINGS_SECTION_SECURITY, 'TOTP 隐私保护', '2fa 验证器 锁 身份验证 totp'),
   entry(SETTINGS_SECTION_SECURITY, '2FA 验证器头像', 'logo 首字母 头像'),
   // 教程

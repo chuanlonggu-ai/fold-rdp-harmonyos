@@ -14,8 +14,26 @@ export interface VncConnectionErrorDiagnosis {
 
 export function diagnoseVncConnectionError(nativeMessage: string): VncConnectionErrorDiagnosis {
   const message: string = nativeMessage.trim();
+  if (message.includes('E-VNC-MESH-service')) {
+    return { title: '远程桌面服务未就绪', detail: '打开 BackToPC，确认组网已连接，并等待远程桌面服务就绪后重试。', code: 'E-VNC-MESH-service' };
+  }
+  if (message.includes('E-VNC-MESH-device')) {
+    return { title: '无法验证目标设备', detail: '在 BackToPC 检查当前账号、目标设备的在线状态和组网地址。', code: 'E-VNC-MESH-device' };
+  }
+  if (message.includes('E-VNC-MESH-grant')) {
+    return { title: '共享设备还未授权远程桌面', detail: '在 BackToPC 打开该设备详情，确认设备身份后点按“允许此设备用于远程桌面”。', code: 'E-VNC-MESH-grant' };
+  }
+  if (message.includes('E-VNC-MESH-timeout')) {
+    return { title: '组网连接超时', detail: '检查目标设备和网络状态，然后重试。', code: 'E-VNC-MESH-timeout' };
+  }
+  if (message.includes('E-VNC-MESH-port')) {
+    return { title: '目标服务端口未能连接', detail: '核对主机卡片保存的端口，并检查目标电脑的屏幕共享或 VNC 服务。', code: 'E-VNC-MESH-port' };
+  }
+  if (message.includes('E-VNC-RFB-GREETING')) {
+    return { title: '目标端口未返回有效的 VNC 响应', detail: '检查 VNC 端口和 TLS 配置，然后重试。', code: 'E-VNC-RFB-GREETING' };
+  }
   if (message.indexOf('E-VNC-MESH-REQUIRED') >= 0) {
-    return { title: 'VNC 需要已验证的BackToPC连接', detail: '请在BackToPC中连接并授权这台目标电脑后重试，也可使用目标主机提供的 TLS。',
+    return { title: '未能通过 BackToPC 连接 VNC', detail: '确认 BackToPC 显示“网络已连接”，并使用目标设备详情中的组网地址。若详情显示“允许此设备用于远程桌面”，请点按授权。仍无法连接时，请核对目标电脑的 VNC 服务和端口。',
       code: 'E-VNC-MESH-REQUIRED' };
   }
   if (message.indexOf('E-VNC-MESH-GATEWAY') >= 0) {

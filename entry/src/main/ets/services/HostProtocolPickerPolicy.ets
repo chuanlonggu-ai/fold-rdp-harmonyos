@@ -20,8 +20,8 @@ export function resolveHostProtocolPickerOption(
   moonlightFabEntryAvailable: boolean = false,
   protocolAvailable: boolean = true
 ): HostProtocolPickerOptionState {
-  const runtimeAvailable: boolean = protocol === 'moonlight'
-    ? moonlightProtocolAvailable : protocolAvailable;
+  const runtimeAvailable: boolean = protocol !== 'rustdesk' && (protocol === 'moonlight'
+    ? moonlightProtocolAvailable : protocolAvailable);
   const routeEnabled: boolean = runtimeAvailable ||
     (protocol === 'moonlight' && moonlightFabEntryAvailable);
   // Shell admission only opens the add flow. Pairing and streaming continue

@@ -275,10 +275,8 @@ export struct RustDeskRelayPage {
     const context = getContext(this) as common.Context;
     this.vncGatewayService.init(context);
     this.vncTrustService.init(context);
-    this.proSync.init(getContext(this) as common.Context);
     this.registerDataRefreshListener();
     this.load();
-    this.loadProAccounts();
     this.srv.whenReady().then((): void => {
       if (this.pageActive) { this.load(); }
     });
@@ -317,12 +315,6 @@ export struct RustDeskRelayPage {
     if (!this.dataUnsubscribe) {
       this.dataUnsubscribe = this.srv.onDataChange((): void => {
         this.load();
-        this.loadProAccounts();
-      });
-    }
-    if (!this.proDataUnsubscribe) {
-      this.proDataUnsubscribe = this.proSync.onDataChange((): void => {
-        if (this.pageActive) { this.loadProAccounts(); }
       });
     }
     if (!this.vncDataUnsubscribe) {
@@ -333,14 +325,6 @@ export struct RustDeskRelayPage {
     }
   }
   private load(): void {
-    const selectedRelayId = this.selectedPcRelay ? this.selectedPcRelay.id : '';
-    const nextRelays = this.srv.getAllRelays().map((relay: RustDeskRelayConfig): RustDeskRelayConfig =>
-      RustDeskRelayConfig.fromJSON(relay.toJSON()));
-    this.relays = nextRelays;
-    this.relayViewRevision += 1;
-    if (selectedRelayId !== '') {
-      this.selectedPcRelay = snapshotSelectedRelay(nextRelays, selectedRelayId);
-    }
     this.loadVncGateways();
   }
 
@@ -369,7 +353,7 @@ export struct RustDeskRelayPage {
   }
 
   onRustDeskAddTrigger(): void {
-    if (this.rustDeskAddTrigger > 0) { this.openRustDeskRelaySheet(); }
+    // The current release only offers VNC gateways.
   }
 
   onVncAddTrigger(): void {
@@ -586,13 +570,7 @@ export struct RustDeskRelayPage {
   // ==================== Sheet openers ====================
 
   private openAddRelaySheet(): void {
-    if (this.relaySheetClosing) { return; }
-    this.resetRelayForm();
-    this.relayKind = 'oss';
-    // Keep the released RustDesk entry contract while exposing VNC as a
-    // separate add action. The directory itself has no protocol filter.
-    this.sheetContent = 5;
-    this.showSheet = true;
+    this.openVncGatewaySheet();
   }
 
   private openRustDeskRelaySheet(): void {
@@ -1654,11 +1632,9 @@ export struct RustDeskRelayPage {
 
   private statItems(): RelayStatItem[] {
     return [
-      { label: '中继', value: this.totalRelayCount().toString(), color: this.pal().text },
-      { label: '在线', value: this.onlineCount().toString(), color: this.pal().success },
-      { label: '异常', value: this.errorCount().toString(), color: this.pal().danger },
-      { label: '账户', value: this.totalAccountCount().toString(), color: this.pal().text },
-      { label: '主机', value: this.totalHostCount().toString(), color: this.pal().text }
+      { label: 'VNC 网关', value: this.vncGateways.length.toString(), color: this.pal().text },
+      { label: '已启用', value: this.vncGateways.filter((gateway: VncGatewayView): boolean =>
+        gateway.enabled).length.toString(), color: this.pal().success }
     ];
   }
 
@@ -1702,7 +1678,7 @@ export struct RustDeskRelayPage {
       Text('还没有中继服务器')
         .fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.pal().text).fontFamily(this.font())
         .margin({ top: 16 })
-      Text('点击 + 添加 RustDesk 中继或 VNC Gateway')
+      Text('点击 + 添加 VNC Gateway')
         .fontSize(13).fontColor(this.pal().text3).fontFamily(this.font())
         .textAlign(TextAlign.Center).margin({ top: 6 })
         .lineHeight(20)

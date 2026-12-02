@@ -95,22 +95,62 @@ napi_value install(napi_env env, napi_callback_info info) {
     return result;
 }
 napi_value complete(napi_env env, napi_callback_info info) {
-    napi_value args[4]{};
-    size_t argc = 4;
+    napi_value args[5]{};
+    size_t argc = 5;
     uint32_t port = 0;
-    std::string id, client, server;
+    std::string id, client, server, reason;
     std::lock_guard<std::mutex> ownerLock(ownerMutex);
-    if (env == owner && napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) == napi_ok && argc == 4 &&
+    if (env == owner && napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) == napi_ok && (argc == 4 || argc == 5) &&
         getString(env, args[0], id) && id.size() == 64 && napi_get_value_uint32(env, args[1], &port) == napi_ok &&
-        port <= 65535 && getString(env, args[2], client) && getString(env, args[3], server))
-        FoldMesh::Complete(id, static_cast<uint16_t>(port), client, server);
+        port <= 65535 && getString(env, args[2], client) && getString(env, args[3], server) &&
+        (argc == 4 || getString(env, args[4], reason)))
+        FoldMesh::Complete(id, static_cast<uint16_t>(port), client, server, reason);
     if (!client.empty()) OPENSSL_cleanse(&client[0], client.size());
     if (!server.empty()) OPENSSL_cleanse(&server[0], server.size());
     return nullptr;
 }
+struct Probe {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::string host, result;
+    uint16_t port = 0;
+};
+
+napi_value probeVnc(napi_env env, napi_callback_info info) {
+    auto p = std::make_unique<Probe>();
+    napi_value promise = nullptr, args[2]{};
+    size_t argc = 2, len = 0;
+    uint32_t port = 0;
+    char host[255]{};
+    if (napi_create_promise(env, &p->deferred, &promise) != napi_ok) return nullptr;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) == napi_ok && argc == 2 &&
+        napi_get_value_string_utf8(env, args[0], nullptr, 0, &len) == napi_ok && len && len < sizeof(host) &&
+        napi_get_value_string_utf8(env, args[0], host, sizeof(host), &len) == napi_ok &&
+        napi_get_value_uint32(env, args[1], &port) == napi_ok && port && port <= 65535) {
+        p->host.assign(host, len);
+        p->port = static_cast<uint16_t>(port);
+        const auto run = [](napi_env, void* raw) {
+            auto& probe = *static_cast<Probe*>(raw);
+            try { probe.result = FoldMesh::ProbeVncBanner(probe.host.c_str(), probe.port, 5000); }
+            catch (...) { probe.result = "E-VNC-MESH-REQUIRED"; }
+        };
+        const auto finish = [](napi_env env, napi_status status, void* raw) {
+            std::unique_ptr<Probe> probe(static_cast<Probe*>(raw));
+            napi_resolve_deferred(env, probe->deferred, string(env, status == napi_ok ? probe->result : "E-VNC-MESH-service"));
+            napi_delete_async_work(env, probe->work);
+        };
+        if (napi_create_async_work(env, nullptr, string(env, "ProbeMeshVnc"), run, finish, p.get(), &p->work) == napi_ok) {
+            if (napi_queue_async_work(env, p->work) == napi_ok) { p.release(); return promise; }
+            napi_delete_async_work(env, p->work);
+        }
+    }
+    napi_resolve_deferred(env, p->deferred, string(env, "E-VNC-MESH-service"));
+    return promise;
+}
 }
 void Init(napi_env env, napi_value exports) {
     napi_property_descriptor properties[]{
+        {"probeMeshVnc", nullptr, probeVnc, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"installMeshDialPublisher", nullptr, install, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"completeMeshDial", nullptr, complete, nullptr, nullptr, nullptr, napi_default, nullptr}
     };

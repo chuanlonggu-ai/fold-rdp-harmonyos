@@ -1,6 +1,6 @@
 
-export const CURRENT_RELEASE_VERSION: string = '1.2.10';
-export const CURRENT_RELEASE_VERSION_CODE: number = 1001024;
+export const CURRENT_RELEASE_VERSION: string = '1.2.13';
+export const CURRENT_RELEASE_VERSION_CODE: number = 1001027;
 
 export interface ReleaseNotePage {
   id: string;
@@ -16,7 +16,10 @@ export interface ReleaseNotePage {
 
 /** One-line summary shown under the version in the 1.1.6+ 「新功能」 list. */
 export function releaseHeadline(version: string): string {
-  if (version === CURRENT_RELEASE_VERSION) return '简化 RDP 连接确认，完善主机搜索右键菜单。';
+  if (version === CURRENT_RELEASE_VERSION) return '支持 RDP、SSH、VNC 和 Moonlight 连接。';
+  if (version === '1.2.12') return '修复 Moonlight 加密串流启动，补充 SSH 凭据保存指引。';
+  if (version === '1.2.11') return '检测已保存的 VNC 服务，按连接阶段定位故障。';
+  if (version === '1.2.10') return '简化 RDP 连接确认，完善主机搜索右键菜单。';
   if (version === '1.2.9') return '验证远程设备身份，加密保护连接和备份。';
   if (version === '1.2.8') return '手机选屏、连接分段诊断与会话内画质切换。';
   if (version === '1.2.7') return 'VNC 默认打开主屏，按屏取图，保留会话工具栏。';
@@ -31,6 +34,9 @@ export function releaseHeadline(version: string): string {
 
 export function pagesForReleasedVersion(version: string): ReleaseNotePage[] {
   if (version === CURRENT_RELEASE_VERSION) return currentReleasePages();
+  if (version === '1.2.12') return release1212Pages();
+  if (version === '1.2.11') return release1211Pages();
+  if (version === '1.2.10') return release1210Pages();
   if (version === '1.2.9') return release129Pages();
   if (version === '1.2.8') return release128Pages();
   if (version === '1.2.7') return release127Pages();
@@ -52,6 +58,20 @@ export function currentReleasePageCount(): number {
 }
 
 function currentReleasePages(): ReleaseNotePage[] {
+  return [{ id: 'available-protocols', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '调整', title: '可用连接方式', desc: '可通过 RDP 连接 Windows、通过 SSH 管理服务器、通过 VNC 控制桌面，或通过 Moonlight 串流。' }];
+}
+
+function release1212Pages(): ReleaseNotePage[] {
+  return [{ id: 'moonlight-encryption-start', symbol: $rawfile('icons/shield-check.svg'), glyph: $r('sys.symbol.checkmark_shield'),
+    tag: '修复', title: 'Moonlight 加密串流', desc: '修复已配对主机启动串流时的加密参数错误。保存 SSH 密码时会提示所需的加密设置。' }];
+}
+
+function release1211Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-service-check', symbol: $rawfile('icons/shield-check.svg'), glyph: $r('sys.symbol.checkmark_shield'),
+    tag: '改进', title: '检测 VNC 服务', desc: '从主机菜单检测已保存的 VNC 地址和端口，通过 BackToPC 检查服务响应。连接失败时显示对应步骤。' }];
+}
+function release1210Pages(): ReleaseNotePage[] {
   return [{
     id: 'rdp-connect-confirmation', symbol: $rawfile('icons/shield-check.svg'), glyph: $r('sys.symbol.checkmark_shield'),
     tag: '改进', title: '确认远程电脑后连接',

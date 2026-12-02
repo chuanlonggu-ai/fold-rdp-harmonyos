@@ -11,7 +11,7 @@ import {
 import { SettingsSavedBadge } from './SettingsSavedBadge';
 
 type ControlBarProtocol = 'rdp' | 'rustdesk' | 'vnc' | 'moonlight';
-const ALL_PROTOCOLS: ControlBarProtocol[] = ['rdp', 'rustdesk', 'vnc', 'moonlight'];
+const ALL_PROTOCOLS: ControlBarProtocol[] = ['rdp', 'vnc', 'moonlight'];
 
 @Component
 export struct RemoteSessionControlBarSettingsSheet {
@@ -180,8 +180,7 @@ export struct RemoteSessionControlBarSettingsSheet {
           Column() {
             this.protocolRow('rdp', 'RDP')
             this.divider()
-            this.protocolRow('rustdesk', 'RustDesk')
-            this.divider()
+
             this.protocolRow('vnc', 'VNC')
             this.divider()
             this.protocolRow('moonlight', 'Moonlight')

@@ -1,5 +1,6 @@
+export function probeMeshVnc(host: string, port: number): Promise<string>;
 export function installMeshDialPublisher(publish: (id: string, host: string, port: number, timeoutMs: number) => void): boolean;
-export function completeMeshDial(id: string, port: number, clientProof: string, serverProof: string): void;
+export function completeMeshDial(id: string, port: number, clientProof: string, serverProof: string, reason?: string): void;
 
 export interface RustDeskProMeshResponse { status: number; body: string; }
 export function rustDeskProMeshRequest(baseUrl: string, path: string, method: string,

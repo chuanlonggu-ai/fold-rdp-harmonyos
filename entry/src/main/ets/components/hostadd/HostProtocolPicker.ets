@@ -106,8 +106,6 @@ export struct HostProtocolPicker {
         Column() {
       this.protocolOption('rdp', 'RDP', '连接 Windows 远程桌面',
         resolveHostProtocolPickerOption('rdp', true))
-      this.protocolOption('rustdesk', 'RustDesk', '中继、直连与局域网发现',
-        resolveHostProtocolPickerOption('rustdesk', true))
       this.protocolOption('ssh', 'SSH', '密码或密钥登录服务器',
         resolveHostProtocolPickerOption('ssh', true))
       this.protocolOption('vnc', 'VNC', '跨平台屏幕控制、直连与 UltraVNC Repeater',

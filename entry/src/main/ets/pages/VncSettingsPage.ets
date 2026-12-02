@@ -690,7 +690,7 @@ export struct VncSettingsPage {
 
   @Builder private settingsCard() {
     Column() {
-      this.cardTitle('连接与显示', '只影响 VNC；RDP、RustDesk 和 SSH 使用自己的设置')
+      this.cardTitle('连接与显示', '只影响 VNC；RDP 和 SSH 使用自己的设置')
       Text('默认传输').fontSize(12).fontColor(this.pal().text3).margin({ bottom: 6 })
       this.transportChoices(this.defaultTransport, (value: VncTransport): void => {
         this.defaultTransport = value;

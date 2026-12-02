@@ -1337,15 +1337,6 @@ bool parseProductAudioLayout(const std::string& value,
     return false;
 }
 
-bool parseProductEncryption(const std::string& value,
-                            MoonlightStreamEncryptionPolicy& output) noexcept {
-    if (value == "auto") { output = MoonlightStreamEncryptionPolicy::Auto; return true; }
-    if (value == "compatible") {
-        output = MoonlightStreamEncryptionPolicy::Compatible; return true;
-    }
-    return false;
-}
-
 bool parseStreamStartRequest(napi_env env, napi_value value,
                              MoonlightProductStreamStartRequest& request,
                              std::string& error) {
@@ -1402,7 +1393,7 @@ bool parseStreamStartRequest(napi_env env, napi_value value,
         !parseProductCodec(codec, request.codec) ||
         !parseProductLatency(latency, request.latencyMode) ||
         !parseProductAudioLayout(audioChannels, request.audioLayout) ||
-        !parseProductEncryption(encryption, request.encryptionPolicy)) {
+        !parseMoonlightProductEncryption(encryption, request.encryptionPolicy)) {
         return false;
     }
     if (!moonlightProductAudioContractAllows(

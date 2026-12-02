@@ -161,8 +161,7 @@ export struct SecretVisibilitySettingsSheet {
             this.divider()
             this.secretRow('rdp_saved_credential', 'Windows 凭据密码', 'RDP 凭据管理器中的共享账号密码')
             this.divider()
-            this.secretRow('rustdesk_device_password', 'RustDesk 设备密码', '一次性或永久设备密码')
-            this.divider()
+
             this.secretRow('ssh_host_password', 'SSH 登录密码', 'SSH 主机密码认证使用的秘密')
             this.divider()
             this.secretRow('ssh_key_passphrase', 'SSH 私钥口令', '主机绑定的加密私钥解锁口令')

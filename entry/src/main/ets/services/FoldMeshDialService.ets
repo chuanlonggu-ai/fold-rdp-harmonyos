@@ -31,6 +31,11 @@ export class FoldMeshDialService {
     } catch (_error) {}
   }
 
+  static probeVnc(host: string, port: number): Promise<string> {
+    FoldMeshDialService.install();
+    return rdpnapi.probeMeshVnc(host, port);
+  }
+
   private static publish(id: string, host: string, port: number, timeoutMs: number): void {
     try {
       if (FoldMeshDialService.subscriber === undefined) {
@@ -54,7 +59,12 @@ export class FoldMeshDialService {
           if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535 ||
             typeof client !== 'string' || typeof server !== 'string' ||
             !/^[0-9a-f]{64}$/.test(client) || !/^[0-9a-f]{64}$/.test(server) || client === server) {
-            rdpnapi.completeMeshDial(requestId, 0, '', '');
+            const reason = data.parameters['reason'] as string;
+            if (localPort === 0 && ['service','device','grant','timeout','port'].includes(reason)) {
+              rdpnapi.completeMeshDial(requestId, 0, '', '', reason);
+            } else {
+              rdpnapi.completeMeshDial(requestId, 0, '', '');
+            }
             return;
           }
           rdpnapi.completeMeshDial(requestId, localPort, client, server);
@@ -71,18 +81,18 @@ export class FoldMeshDialService {
       };
       const timer = setTimeout((): void => {
         FoldMeshDialService.receipts.delete(id);
-        rdpnapi.completeMeshDial(id, 0, '', '');
+        rdpnapi.completeMeshDial(id, 0, '', '', 'service');
       }, Math.min(timeoutMs, 3000));
       FoldMeshDialService.receipts.set(id, timer);
       commonEventManager.publish(REQUEST, options, (err: BusinessError): void => {
         if (err && err.code !== 0) {
           FoldMeshDialService.received(id);
-          rdpnapi.completeMeshDial(id, 0, '', '');
+          rdpnapi.completeMeshDial(id, 0, '', '', 'service');
         }
       });
     } catch (_error) {
       FoldMeshDialService.received(id);
-      rdpnapi.completeMeshDial(id, 0, '', '');
+      rdpnapi.completeMeshDial(id, 0, '', '', 'service');
     }
   }
 }

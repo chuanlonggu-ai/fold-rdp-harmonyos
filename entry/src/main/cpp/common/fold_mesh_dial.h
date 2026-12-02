@@ -18,7 +18,10 @@ int fold_mesh_dial(const char* host, uint16_t port, uint32_t timeout_ms);
 namespace FoldMesh {
 using Publisher = std::function<bool(const std::string&, const std::string&, uint16_t, uint32_t)>;
 void SetPublisher(Publisher publish);
-void Complete(const std::string& id, uint16_t port, const std::string& client, const std::string& server);
-int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::function<bool()>& cancelled);
+void Complete(const std::string& id, uint16_t port, const std::string& client, const std::string& server,
+              const std::string& reason = {});
+int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::function<bool()>& cancelled,
+         std::string* failure = nullptr);
+std::string ProbeVncBanner(const char* host, uint16_t port, uint32_t timeoutMs);
 }
 #endif

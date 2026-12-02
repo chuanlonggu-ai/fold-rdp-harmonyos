@@ -2262,7 +2262,9 @@ struct MoonlightStreamPage {
     if (!result.accepted) {
       this.phase = 'failed'; this.errorCode = 'internal';
       if (this.pageActive) {
-        promptAction.showToast({ message: '串流启动失败（' + result.code + '）', duration: 2200 });
+        const reason: string = result.nativeCode || result.code;
+        hilog.warn(0x0014, 'MoonlightStreamUi', 'stream start rejected code=%{public}s', reason);
+        promptAction.showToast({ message: '串流启动失败（' + reason + '）', duration: 3000 });
       }
       this.closeMoonlightRoute('stream-start-failed');
       return;

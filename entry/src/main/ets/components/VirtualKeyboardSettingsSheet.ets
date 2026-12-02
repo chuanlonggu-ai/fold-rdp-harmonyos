@@ -263,7 +263,6 @@ export struct VirtualKeyboardSettingsSheet {
       this.harmonyShortcutBlocking, deviceClass);
     let count: number = 0;
     if (selection.rdp) { count++; }
-    if (selection.rustdesk) { count++; }
     if (selection.vnc) { count++; }
     if (selection.moonlight) { count++; }
     return count === 0 ? '未屏蔽任何协议' :

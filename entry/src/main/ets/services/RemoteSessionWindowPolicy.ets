@@ -49,7 +49,7 @@ export function remoteSessionWindowRequestIsValid(request: RemoteSessionWindowRe
     return false;
   }
   if (request.target === 'remote_desktop') {
-    return request.protocol === 'rdp' || request.protocol === 'rustdesk' || request.protocol === 'vnc';
+    return request.protocol === 'rdp' || request.protocol === 'vnc';
   }
   if (request.target === 'ssh_terminal') {
     return request.protocol === 'ssh';

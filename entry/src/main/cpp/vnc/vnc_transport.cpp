@@ -262,12 +262,12 @@ bool VncTransport::connect(const VncTransportConfig& config, std::string& error)
         socketFd_ = FoldMesh::Dial(config.host.c_str(), static_cast<uint16_t>(config.port),
             static_cast<uint32_t>(timeoutMs), [&]() {
                 return isCancelled(config.cancelled, config.networkGeneration);
-            });
+            }, &error);
         if (socketFd_ < 0) {
-            error = isCancelled(config.cancelled, config.networkGeneration) ?
-                "E-VNC-CERT-CANCELLED" : "E-VNC-MESH-REQUIRED";
+            if (isCancelled(config.cancelled, config.networkGeneration)) error = "E-VNC-CERT-CANCELLED";
             return false;
         }
+        error.clear();
         const int flags = fcntl(socketFd_, F_GETFL, 0);
         if (flags < 0 || fcntl(socketFd_, F_SETFL, flags | O_NONBLOCK) != 0) {
             close();
