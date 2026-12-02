@@ -14,6 +14,14 @@ export default function vncConnectionErrorPolicyTest(): void {
       expect(diagnosis.code).assertEqual('E-VNC-TLS-VERSION');
     });
 
+    it('reports_the_server_dimensions_and_preserves_legacy_size_diagnosis', 0, (): void => {
+      const diagnosis = diagnoseVncConnectionError('VNC desktop size is outside the safe limit (8960 x 2270)');
+      expect(diagnosis.code).assertEqual('E-VNC-DESKTOP-SIZE');
+      expect(diagnosis.detail.indexOf('8960 × 2270') >= 0).assertTrue();
+      expect(diagnoseVncConnectionError('VNC DesktopSize exceeds the safe limit').code)
+        .assertEqual('E-VNC-DESKTOP-SIZE');
+    });
+
     it('keeps_unknown_native_detail_without_cross_protocol_mapping', 0, (): void => {
       const diagnosis = diagnoseVncConnectionError('socket operation timed out');
       expect(diagnosis.code).assertEqual('E-VNC-CONNECTION');

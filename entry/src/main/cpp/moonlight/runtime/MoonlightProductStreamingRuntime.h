@@ -101,10 +101,11 @@ constexpr bool moonlightProductAudioContractAllows(
 constexpr bool moonlightProductStreamingPolicyAllows(
     MoonlightStreamLatencyMode latencyMode,
     MoonlightStreamEncryptionPolicy encryptionPolicy) noexcept {
-    // The current product lane has one measured queueing profile and common-c
-    // does not expose proof that required A/V encryption was negotiated.
+    // Older saved preferences are promoted to required encryption at negotiation.
     return latencyMode == MoonlightStreamLatencyMode::LowLatency &&
-        encryptionPolicy != MoonlightStreamEncryptionPolicy::Required;
+        (encryptionPolicy == MoonlightStreamEncryptionPolicy::Required ||
+         encryptionPolicy == MoonlightStreamEncryptionPolicy::Auto ||
+         encryptionPolicy == MoonlightStreamEncryptionPolicy::Compatible);
 }
 
 constexpr bool moonlightProductTerminalInputMayBeStuck(

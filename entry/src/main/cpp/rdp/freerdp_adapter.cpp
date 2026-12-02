@@ -4573,9 +4573,10 @@ DWORD FreeRdpAdapter::evaluateCertificate(const char* host, UINT16 port,
             return 0;
         }
         const bool fingerprintOk = RdpCertificatePolicy::FingerprintMatches(
-            expectedFingerprint, fingerprint) || allowUnpinnedOnce;
-        const bool hostOk = !hostMismatch || allowHostMismatch || allowUnpinnedOnce;
-        if (fingerprintOk && hostOk) {
+            expectedFingerprint, fingerprint);
+        const bool hostOk = !hostMismatch || allowHostMismatch;
+        if (RdpCertificatePolicy::AcceptLive(expectedFingerprint, fingerprint, false, false,
+                !hostMismatch, false, false, allowHostMismatch, false, false)) {
             OH_LOG_WARN(LOG_APP,
                 "[RDP] %s certificate accepted by fingerprint-only callback; chain/time metadata unavailable host=%{public}s:%{public}u flags=0x%{public}08X",
                 gatewayCertificate ? "gateway" : "target", logHost.c_str(), port, flags);
@@ -4607,18 +4608,10 @@ DWORD FreeRdpAdapter::evaluateCertificate(const char* host, UINT16 port,
     // FreeRDP's own hostname-mismatch flag is produced. Recompute SAN/CN
     // matching from the certificate instead of trusting that flag alone.
     hostMismatch = !pemHostMatches;
-    // This flag is set only by an explicit, route-bound Continue Once handoff
-    // from the preflight UI. It remains valid even when an older saved pin is
-    // present: the user is explicitly choosing to evaluate the live callback
-    // certificate once rather than silently accepting the old pin.
-    const bool unpinnedOnceForCurrentRoute = allowUnpinnedOnce;
-    const bool fingerprintOk = (strictLiveVerification &&
-        !RdpCertificatePolicy::NormalizeFingerprint(fingerprint).empty()) ||
-        RdpCertificatePolicy::FingerprintMatches(expectedFingerprint, fingerprint) ||
-        unpinnedOnceForCurrentRoute;
-    const bool hostOk = !hostMismatch || allowHostMismatch || unpinnedOnceForCurrentRoute;
+    const bool fingerprintOk = RdpCertificatePolicy::FingerprintMatches(expectedFingerprint, fingerprint);
+    const bool hostOk = !hostMismatch || (fingerprintOk && allowHostMismatch);
     const bool rootTrusted = rootTrustedFromPem(pemData, pemLength);
-    const bool rootOk = rootTrusted || allowUntrustedRoot || unpinnedOnceForCurrentRoute;
+    const bool rootOk = rootTrusted || (fingerprintOk && allowUntrustedRoot);
     bool validityOk = true;
     if (pemData != nullptr && pemLength > 0) {
         BIO* bio = BIO_new_mem_buf(pemData, static_cast<int>(pemLength));
@@ -4631,7 +4624,7 @@ DWORD FreeRdpAdapter::evaluateCertificate(const char* host, UINT16 port,
             X509_free(cert);
         }
     }
-    if (!validityOk && !allowTimeAnomalyOnce && !unpinnedOnceForCurrentRoute) {
+    if (!validityOk && !(fingerprintOk && allowTimeAnomalyOnce)) {
         OH_LOG_ERROR(LOG_APP,
             "[RDP] %s certificate validity is not current or cannot be parsed flags=0x%{public}08X",
             gatewayCertificate ? "gateway" : "target", flags);
@@ -4641,7 +4634,9 @@ DWORD FreeRdpAdapter::evaluateCertificate(const char* host, UINT16 port,
                             : "RDP target certificate is expired or not yet valid [E-RDP-TARGET-CERT]");
         return 0;
     }
-    if (fingerprintOk && hostOk && rootOk) {
+    if (RdpCertificatePolicy::AcceptLive(expectedFingerprint, fingerprint, true,
+            strictLiveVerification || allowUnpinnedOnce, !hostMismatch, rootTrusted, validityOk,
+            allowHostMismatch, allowUntrustedRoot, allowTimeAnomalyOnce)) {
         OH_LOG_WARN(LOG_APP,
             "[RDP] %s certificate accepted host=%{public}s:%{public}u common_name=%{public}s flags=0x%{public}08X fingerprintMatch=%{public}s hostOk=%{public}s rootOk=%{public}s",
             gatewayCertificate ? "gateway" : "target",
@@ -8379,6 +8374,14 @@ void FreeRdpAdapter::connectThreadFunc(
         transportSecurity.mode == RdpTransportSecurityMode::TlsWithoutNla;
     const bool standardSecurityEnabled =
         RdpStandardSecurityEnabled(transportSecurity, cfg.rdpAllowStandardSecurityOnce);
+    if ((standardSecurityEnabled || cfg.rdpAllowLegacyTls) &&
+        (route.endpointMode != RdpEndpointMode::DirectRdp ||
+         !RdpTransportTraffic::RequireProtectedTarget(instance_->context, route.targetHost, route.targetPort))) {
+        impl_->setState(ConnectionState::ERROR, "旧版 RDP 安全模式需要通过 BackToPC 直连已授权的目标设备。");
+        cleanupAttempt();
+        impl_->connecting = false;
+        return;
+    }
     freerdp_settings_set_bool(s, FreeRDP_NegotiateSecurityLayer, TRUE);
     freerdp_settings_set_bool(s, FreeRDP_UseRdpSecurityLayer, FALSE);
     // Standard RDP Security is enabled only by the user's choice for this

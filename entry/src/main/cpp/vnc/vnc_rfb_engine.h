@@ -8,6 +8,7 @@
 #include "vnc_cursor_protocol.h"
 #include "vnc_rfb_protocol.h"
 #include "vnc_transport.h"
+#include "vnc_monitor_region.h"
 
 #include <atomic>
 #include <chrono>
@@ -68,6 +69,16 @@ public:
     std::string clipboardText() const;
     bool clipboardReady() const;
     void requestFrameRefresh();
+    void setRequestFps(int fps) { requestFps_.store(fps, std::memory_order_relaxed); }
+    SessionTrafficSnapshot trafficStats(uint64_t generation) const {
+        return {state() == ConnectionState::CONNECTED, generation, transport_.receivedBytes(),
+            transport_.sentBytes(), "vnc-transport-payload"};
+    }
+    void setMonitorRegions(const VncMonitorSelection& selection, bool refresh = false);
+    std::string screenLayout() const {
+        std::lock_guard<std::mutex> lock(layoutMutex_);
+        return screenLayout_;
+    }
     int monitorCount() const;
     int currentMonitor() const;
     int pendingMonitor() const;
@@ -162,6 +173,8 @@ private:
     std::vector<uint8_t> zrleCompressedBuffer_;
     std::vector<uint8_t> zrleDecodedBuffer_;
     std::vector<uint8_t> framebuffer_;
+    mutable std::mutex layoutMutex_;
+    std::string screenLayout_;
     int framebufferWidth_ = 0;
     int framebufferHeight_ = 0;
     int effectiveColorDepth_ = 0;
@@ -169,6 +182,11 @@ private:
     mutable std::mutex inputMutex_;
     mutable std::mutex writeMutex_;
     mutable std::mutex framebufferRequestMutex_;
+    std::vector<VncMonitorRegion> requestRegions_; // guarded by framebufferRequestMutex_
+    size_t nextRegion_ = 0;
+    size_t fullRequestsLeft_ = 0;
+    std::atomic<int> requestFps_{30};
+    bool discoveringRegion_ = false;
     bool negotiated33_ = false;
     int negotiatedMinor_ = 3;
     std::atomic<bool> keepLocalCursorDuringBootstrap_ {true};

@@ -12,7 +12,7 @@ export const VNC_PLAIN_SECRET_ENCODED_MAX_LENGTH: number = 2048;
 export interface VncSecretStorageDecision {
   allowed: boolean;
   mode: VncSecretStorageMode | '';
-  code: 'none' | 'remember_disabled' | 'unlock_required' | 'plain_confirmation_required';
+  code: 'none' | 'remember_disabled' | 'unlock_required' | 'setup_required';
   message: string;
 }
 
@@ -22,7 +22,7 @@ export function vncCryptoState(configured: boolean, ready: boolean): VncCryptoSt
 }
 
 export function decideVncSecretStorage(remember: boolean, configured: boolean, ready: boolean,
-  plainConfirmed: boolean): VncSecretStorageDecision {
+  _legacyConsent: boolean): VncSecretStorageDecision {
   if (!remember) {
     return { allowed: true, mode: '', code: 'remember_disabled', message: '' };
   }
@@ -36,13 +36,8 @@ export function decideVncSecretStorage(remember: boolean, configured: boolean, r
       message: '应用加密已锁定；请先解锁，或关闭“记住密码”进行本次连接'
     };
   }
-  if (!plainConfirmed) {
-    return {
-      allowed: false, mode: '', code: 'plain_confirmation_required',
-      message: '应用加密未启用，记住的 VNC 密码将以未加密形式保存；需要明确确认风险'
-    };
-  }
-  return { allowed: true, mode: 'plain_explicit_v1', code: 'none', message: '' };
+  return { allowed: false, mode: '', code: 'setup_required',
+    message: '请在设置中启用端到端加密后再记住密码，或关闭“记住密码”仅用于本次连接' };
 }
 
 export function encodePlainVncSecret(plaintext: string): string {

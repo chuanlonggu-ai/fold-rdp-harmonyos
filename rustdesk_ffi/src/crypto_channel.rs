@@ -13,8 +13,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-const MAX_NONCE_RECOVERY_SKIP: u64 = 4096;
-const MAX_DECRYPT_RESYNC_FRAMES: usize = 8;
 const STREAMING_CONTROL_QUEUE_CAPACITY: usize = 128;
 const STREAMING_CONTROL_WAIT_SLICE_MS: u64 = 100;
 const STREAMING_WRITE_TIMEOUT_MS: u64 = 3000;
@@ -183,57 +181,15 @@ impl CryptoChannel {
         if !self.encrypted {
             return self.read_plain_frame_with_pump(&mut pump);
         }
-        let mut dropped_bad_frames = 0usize;
-        let mut first_failure = None;
-
-        loop {
-            let ciphertext = match self.read_ciphertext_frame_with_pump(&mut pump) {
-                Ok(ciphertext) => ciphertext,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => return Err(err),
-                Err(err) if dropped_bad_frames > 0 => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "{} dropped_bad_frames={} next_read_error kind={:?} msg={}",
-                            first_failure.unwrap_or_else(|| "decryption failed".to_string()),
-                            dropped_bad_frames,
-                            err.kind(),
-                            err
-                        ),
-                    ));
-                }
-                Err(err) => return Err(err),
-            };
-
-            if let Some(plaintext) = self.try_decrypt(&ciphertext) {
-                if dropped_bad_frames > 0 {
-                    eprintln!(
-                        "[RustDesk-FFI] crypto: resynchronized after dropping {} undecryptable frame(s), rx_nonce={}",
-                        dropped_bad_frames,
-                        self.rx_nonce
-                    );
-                }
-                return Ok(plaintext);
-            }
-
-            let detail = self.decrypt_failure_detail(&ciphertext);
-            if first_failure.is_none() {
-                first_failure = Some(detail.clone());
-            }
-
-            if dropped_bad_frames >= MAX_DECRYPT_RESYNC_FRAMES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("{} dropped_bad_frames={}", detail, dropped_bad_frames),
-                ));
-            }
-
-            dropped_bad_frames += 1;
-            eprintln!(
-                "[RustDesk-FFI] crypto: dropping undecryptable frame #{} {}",
-                dropped_bad_frames, detail
-            );
-        }
+        let ciphertext = self.read_ciphertext_frame_with_pump(&mut pump)?;
+        let sequence = self.rx_nonce.checked_add(1)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "peer sequence exhausted"))?;
+        let nonce = crypto::secretbox_nonce(sequence);
+        // TCP and KCP both provide an ordered stream. A tag failure terminates this session.
+        let plaintext = crypto::secretbox_decrypt(&ciphertext, &nonce, &self.rx_key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "peer frame authentication failed"))?;
+        self.rx_nonce = sequence;
+        Ok(plaintext)
     }
 
     fn read_plain_frame_with_pump<P>(&mut self, pump: &mut P) -> io::Result<Vec<u8>>
@@ -295,40 +251,6 @@ impl CryptoChannel {
                 Err(err) => return Err(err),
             }
         }
-    }
-
-    fn try_decrypt(&mut self, ciphertext: &[u8]) -> Option<Vec<u8>> {
-        for skip in 1u64..=MAX_NONCE_RECOVERY_SKIP {
-            let candidate = self.rx_nonce.wrapping_add(skip);
-            let mut nonce = [0u8; 24];
-            nonce[..8].copy_from_slice(&candidate.to_le_bytes());
-
-            if let Some(plaintext) = crypto::secretbox_decrypt(ciphertext, &nonce, &self.rx_key) {
-                if skip > 1 {
-                    eprintln!(
-                        "[RustDesk-FFI] crypto: recovered from nonce skip {} -> {} (skipped {})",
-                        self.rx_nonce.wrapping_add(1),
-                        candidate,
-                        skip - 1
-                    );
-                }
-                self.rx_nonce = candidate;
-                return Some(plaintext);
-            }
-        }
-        None
-    }
-
-    fn decrypt_failure_detail(&self, ciphertext: &[u8]) -> String {
-        format!(
-            "decryption failed at rx_nonce={} tried_next={}..{} ciphertext_len={} head_hex=[{}] head_ascii='{}'",
-            self.rx_nonce,
-            self.rx_nonce.wrapping_add(1),
-            self.rx_nonce.wrapping_add(MAX_NONCE_RECOVERY_SKIP),
-            ciphertext.len(),
-            bytes_hex(ciphertext, 16),
-            bytes_ascii(ciphertext, 16)
-        )
     }
 
     #[allow(dead_code)]
@@ -630,19 +552,8 @@ fn try_take_frame(buffer: &mut Vec<u8>) -> io::Result<Option<Vec<u8>>> {
     let len = n >> 2;
 
     if len > wire::MAX_FRAME_SIZE {
-        let mut head = [0u8; 4];
-        head[..head_len].copy_from_slice(&buffer[..head_len]);
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "frame too large: {} bytes (max {}) header_len={} header_hex=[{}] header_ascii='{}'",
-                len,
-                wire::MAX_FRAME_SIZE,
-                head_len,
-                bytes_hex(&head[..head_len], head_len),
-                bytes_ascii(&head[..head_len], head_len),
-            ),
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData,
+            format!("frame too large: {} bytes (max {})", len, wire::MAX_FRAME_SIZE)));
     }
 
     let frame_end = head_len + len;
@@ -654,29 +565,6 @@ fn try_take_frame(buffer: &mut Vec<u8>) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(buffer.drain(..len).collect()))
 }
 
-fn bytes_hex(bytes: &[u8], limit: usize) -> String {
-    bytes
-        .iter()
-        .take(limit)
-        .map(|byte| format!("{:02X}", byte))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn bytes_ascii(bytes: &[u8], limit: usize) -> String {
-    bytes
-        .iter()
-        .take(limit)
-        .map(|byte| {
-            if (0x20..=0x7e).contains(byte) {
-                *byte as char
-            } else {
-                '.'
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,6 +572,18 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
     use std::thread;
     use std::time::Duration;
+
+    #[test]
+    fn receive_authenticates_only_the_next_reliable_frame() {
+        let key = [7u8; 32];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut writer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (reader, _) = listener.accept().unwrap();
+        let mut channel = CryptoChannel::new(reader, &key, &key);
+        let frame = crypto::secretbox_encrypt(b"fixture", &crypto::secretbox_nonce(2), &key).unwrap();
+        wire::write_frame(&mut writer, &frame).unwrap();
+        assert_eq!(channel.recv().unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn first_sent_frame_uses_upstream_nonce_one() {

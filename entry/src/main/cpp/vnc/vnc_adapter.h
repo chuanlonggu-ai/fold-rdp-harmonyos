@@ -86,6 +86,10 @@ public:
 #endif
     void        sendClipboardData(const uint8_t* data, uint32_t len) override;
     void        requestFrameRefresh() override;
+    SessionTrafficSnapshot getTrafficStats() override;
+    bool setRequestFps(int fps);
+    void setMonitorRegions(const VncMonitorSelection& selection, bool refresh = false);
+    std::string screenLayout();
     int         monitorCount();
     int         currentMonitor();
     int         pendingMonitor();

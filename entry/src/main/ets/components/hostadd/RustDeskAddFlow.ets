@@ -304,11 +304,13 @@ export struct RustDeskAddFlow {
       this.header()
       if (this.step === 1) {
         Row() {
-          this.modeButton('中继连接', '通过已配置服务器连接', false)
+          this.modeButton('按设备 ID', '查找已授权的BackToPC设备', false)
           Blank().width(8)
-          this.modeButton('虚拟组网或局域网', 'IP 地址或域名 + 端口', true)
+          this.modeButton('按组网地址', '对端 Tailscale IP 或设备名', true)
         }.width('100%').margin({ bottom: 16 })
         if (!this.direct) {
+          Text('ID 服务器须可通过 BackToPC 访问，并返回对端的 Tailscale 地址。如果只提供 hbbr 中继，请使用“按组网地址”。')
+            .fontSize(11).fontColor(this.pal().text3).width('100%').margin({ bottom: 10 })
           if (this.relays.length === 0) {
             Text('还没有中继服务器，请先到中继目录添加。').fontSize(13).fontColor(this.pal().text3)
               .width('100%').textAlign(TextAlign.Center).padding(18)
@@ -320,9 +322,8 @@ export struct RustDeskAddFlow {
               Row() {
                 Column() {
                   Text(relay.displayName()).fontSize(14).fontColor(this.pal().text)
-                  Text(relay.relayServer.trim() === '' ? 'Relay：由 ID 服务器广播' :
-                    ((relay.relayServer.indexOf(':') >= 0 ? '[' + relay.relayServer + ']' : relay.relayServer) +
-                    ':' + relay.relayPort.toString())).fontSize(11).fontColor(this.pal().text3)
+                  Text('ID 服务器 ' + (relay.idServer.indexOf(':') >= 0 ? '[' + relay.idServer + ']' : relay.idServer) +
+                    ':' + relay.idServerPort.toString()).fontSize(11).fontColor(this.pal().text3)
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1)
                 if (this.relayId === relay.id) { SymbolGlyph($r('sys.symbol.checkmark')).fontColor([this.accentColor]) }
               }.width('100%').padding(12).borderRadius(10).backgroundColor(this.pal().surface).margin({ bottom: 7 })
@@ -348,8 +349,8 @@ export struct RustDeskAddFlow {
               })
           }.width('100%').margin({ bottom: 10 })
           Text(this.useLan ?
-            '局域网搜索只适用于同一局域网（UDP 21119 广播）。虚拟组网或 VPN 里的设备搜索不到，请改用“手动地址”。' :
-            '手动地址适用于局域网 IP、虚拟组网 IP、VPN 或域名。使用虚拟组网时请填写对端的虚拟 IP，不要填写 RustDesk ID；' +
+            '搜索可发现同一局域网的设备。若返回的地址未在BackToPC中获授权，请选择“手动地址”填写对端的 Tailscale 地址。' :
+            '请填写BackToPC中已授权设备的 Tailscale IP 或设备名。' +
               '端口默认 21118，对端 RustDesk 需开启“允许 IP 直接访问”。')
             .fontSize(11).fontColor(this.pal().text3).width('100%').margin({ bottom: 10 })
           if (this.useLan) {
@@ -429,7 +430,7 @@ export struct RustDeskAddFlow {
             })
         }.width('100%').margin({ bottom: 12 })
         if (this.direct) {
-          this.field('直连地址', this.directHost, '局域网 IP、虚拟组网 IP 或域名',
+          this.field('直连地址', this.directHost, '对端 Tailscale IP 或设备名',
             (v: string): void => { this.directHost = v; }, false, !this.useLan)
           this.field('直连端口', this.directPortText, this.defaultDirectPort.toString(),
             (v: string): void => { this.directPortText = v; }, false, !this.useLan)

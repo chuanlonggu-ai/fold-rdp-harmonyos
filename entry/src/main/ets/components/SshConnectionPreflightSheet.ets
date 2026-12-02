@@ -1,3 +1,4 @@
+import { showLockGate } from './LockGate';
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { Palette, buildDark, buildLight } from '../common/Theme';
@@ -54,6 +55,7 @@ export struct SshConnectionPreflightSheet {
         this.secretTitle = title; this.secretLabel = label; this.secretValue = '';
         return new Promise<string>((resolve): void => { this.secretResolver = resolve; });
       },
+      authorizeKey: async (label: string): Promise<boolean> => (await showLockGate(label, 'biometric')).ok,
       credential: (label: string, keys: SshCredentialKeyOption[]): Promise<SshCredentialChoice> => {
         this.credentialLabel = label; this.credentialKeys = keys;
         this.credentialKeyId = ''; this.credentialPassword = '';

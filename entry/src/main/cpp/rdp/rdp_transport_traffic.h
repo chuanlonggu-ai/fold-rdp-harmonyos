@@ -1,6 +1,8 @@
 #pragma once
 #include "common/session_traffic.h"
 #include <memory>
+#include <string>
+#include "common/fold_mesh_dial.h"
 
 #ifdef USE_REAL_FREERDP
 #include <freerdp/freerdp.h>
@@ -13,6 +15,8 @@ namespace RdpTransportTraffic {
 struct Hook {
     rdpTransportIo original;
     pContextFree originalFree;
+    std::string protectedHost;
+    int protectedPort;
     std::shared_ptr<SessionTrafficCounters> counters;
 };
 struct Layer {
@@ -90,11 +94,27 @@ inline void MarkUncountedGateway(rdpSettings* settings,
         counters->available.store(false, std::memory_order_release);
     }
 }
+inline bool RequireProtectedTarget(rdpContext* context, const std::string& host, int port) {
+    auto* hook = static_cast<Hook*>(freerdp_get_io_callback_context(context));
+    const auto* original = freerdp_get_io_callbacks(context);
+    if (!original || original->ConnectLayer != Connect || !hook ||
+        host.empty() || port <= 0 || port > 65535) return false;
+    hook->protectedHost = host;
+    hook->protectedPort = port;
+    auto callbacks = *original;
+    callbacks.TCPConnect = [](rdpContext* ctx, rdpSettings*, const char* target, int targetPort,
+                              DWORD timeout) -> int {
+        auto* binding = static_cast<Hook*>(freerdp_get_io_callback_context(ctx));
+        if (!binding || !target || binding->protectedHost != target || binding->protectedPort != targetPort) return -1;
+        return fold_mesh_dial(target, static_cast<uint16_t>(targetPort), timeout);
+    };
+    return freerdp_set_io_callbacks(context, &callbacks) != FALSE;
+}
 inline bool Install(freerdp* instance, const std::shared_ptr<SessionTrafficCounters>& counters) {
     auto* context = instance->context;
     const auto* original = freerdp_get_io_callbacks(context);
     if (!original || !original->ConnectLayer || freerdp_get_io_callback_context(context)) return false;
-    auto* hook = new (std::nothrow) Hook {*original, instance->ContextFree, counters};
+    auto* hook = new (std::nothrow) Hook {*original, instance->ContextFree, {}, 0, counters};
     if (!hook) return false;
     auto callbacks = *original;
     callbacks.ConnectLayer = Connect;

@@ -72,6 +72,10 @@ export function normalizeRustDeskProServerUrl(value: string): string {
   if (!url.startsWith('http://') && !url.startsWith('https://')) {
     throw new RustDeskProApiError('invalid_url', 'Pro 服务器地址必须以 http:// 或 https:// 开头');
   }
+  if (/[\\@?#\x00-\x20\x7f]/.test(url) ||
+    !/^https?:\/\/(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(:\d{1,5})?(\/[^?#]*)?$/.test(url)) {
+    throw new RustDeskProApiError('invalid_url', 'Pro 服务器地址含无效主机、端口或路径');
+  }
   return url;
 }
 

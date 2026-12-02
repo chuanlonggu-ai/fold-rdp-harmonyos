@@ -218,6 +218,9 @@ export struct SshKeyInstallSheet {
       promptAction.showToast({ message: '所选 SSH 密钥已不存在，请重新选择', duration: 2000 });
       return;
     }
+    const selectedKey = this.kvs.getSshKey(this.targetKeyId);
+    if (selectedKey === undefined) { return; }
+    const authorizedIdentity = this.targetKeyOperationIdentity(selectedKey);
     if (targetView.locked) {
       const r = await showLockGate(targetView.label, 'biometric');
       if (!r.ok) { const m = lockGateErrorMessage(r); if (m !== '') { promptAction.showToast({ message: m, duration: 2000 }); } return; }
@@ -239,7 +242,7 @@ export struct SshKeyInstallSheet {
       promptAction.showToast({ message: '所选 SSH 密钥已不存在，请重新选择', duration: 2000 });
       return;
     }
-    if ((host.locked && !selectedView.locked) || (targetKey.locked && !targetView.locked)) {
+    if ((host.locked && !selectedView.locked) || this.targetKeyOperationIdentity(targetKey) !== authorizedIdentity) {
       promptAction.showToast({ message: '安全锁状态已变化，请重新验证后重试', duration: 2000 });
       this.loadHosts();
       return;
@@ -256,7 +259,7 @@ export struct SshKeyInstallSheet {
     if (host.sshUseKey) {
       authPassphrase = host.sshKeyPassphrase;
       if (host.sshKeyId !== '') {
-        const authKey: SshKey | undefined = this.kvs.getSshKey(host.sshKeyId);
+        const authKey: SshKey | undefined = this.kvs.getUnlockedSshKey(host.sshKeyId);
         if (authKey === undefined || authKey.privateKey === '') {
           promptAction.showToast({ message: '当前主机的认证私钥不可用，请检查密钥保险库', duration: 2000 });
           return;
@@ -359,6 +362,14 @@ export struct SshKeyInstallSheet {
         this.step = 2;
         this.verifying = true;
 
+        const latestKey = this.kvs.getSshKey(targetKey.id);
+        if (latestKey === undefined || this.targetKeyOperationIdentity(latestKey) !== authorizedIdentity ||
+          (crypto.isSetupComplete() && !crypto.isReady())) {
+          this.hostSwitchSaveError = '公钥已安装，私钥或安全锁状态已变化，请重新验证。';
+          this.verifying = false;
+          this.step = 3;
+          return;
+        }
         const verifyOperation: SshNativeOperationPromise<SshAuthTestResult> =
           this.loader.testSshKeyAuthOperationAsync(verifyConfig.config, 45000);
         this.operationId = verifyOperation.operationId;

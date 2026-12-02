@@ -15,8 +15,8 @@
  *   contract; take the backup's cryptoparams (unlock afterwards with the
  *   backup's master password).
  * keep_target: keep the target's parameters and merge the secrets; the
- *   backup has no contract (plaintext secrets, encrypted by the next unlock's
- *   migration when the target has a master password) or the same contract.
+ *   backup has no contract (plaintext secrets require an unlocked target vault
+ *   and are encrypted before any persistence) or the same contract.
  * secrets_withheld: the contracts differ (every master-password setup draws a
  *   new salt, so this also happens when the same password was set on both
  *   devices), or a file without a contract carries ciphertext; keep the
@@ -24,6 +24,17 @@
  *   on this device can open.
  */
 export type BackupCryptoRestoreDecision = 'adopt' | 'keep_target' | 'secrets_withheld';
+
+/** Only the costs emitted by supported vault versions may reach the platform KDF. */
+export function vaultKdfIterations(stored: string): number {
+  if (stored === '' || stored === '100000') { return 100000; }
+  return stored === '600000' ? 600000 : 0;
+}
+
+export function backupKdfParametersSupported(rows: Array<Record<string, string>>): boolean {
+  return rows.every((row: Record<string, string>): boolean =>
+    row['key'] !== 'crypto_kdf_iterations' || (row['value'] !== '' && vaultKdfIterations(row['value']) > 0));
+}
 
 export interface BackupCryptoContract {
   configured: boolean;
@@ -64,7 +75,10 @@ export function backupCryptoRowsToMerge(
   rows: Array<Record<string, string>>,
   decision: BackupCryptoRestoreDecision
 ): Array<Record<string, string>> {
-  return decision === 'adopt' ? rows.slice() : [];
+  const keys: string[] = ['crypto_status', 'crypto_salt', 'crypto_verifier', 'crypto_kdf_version',
+    'crypto_kdf_iterations', 'crypto_key_version', 'crypto_verifier_version', 'crypto_envelope_version', 'vnc_reset_epoch'];
+  return decision === 'adopt' ? rows.filter((row: Record<string, string>): boolean =>
+    keys.indexOf(row['key']) >= 0) : [];
 }
 
 /** Message shown when a restore withholds encrypted fields (preview and result). */
@@ -98,8 +112,9 @@ export function backupCryptoRestoreNotice(
   if (decision === 'adopt' && backupConfigured) {
     return '；备份带有主密码加密，恢复后需输入备份时的主密码解锁';
   }
-  if (decision === 'keep_target' && !backupConfigured && targetConfigured) {
-    return '；备份中的密码未加密，解锁后会自动用本机主密码加密';
+  if (decision === 'keep_target' && !backupConfigured) {
+    return targetConfigured ? '；旧备份如含明文凭据，请先解锁，恢复时自动用本机主密码加密' :
+      '；旧备份如含明文凭据，请先设置并解锁本机主密码再恢复';
   }
   return '';
 }

@@ -304,13 +304,13 @@ static constexpr uint32_t kRustDeskPermissionFile = 1U << 4;
 static constexpr uint32_t kRustDeskDisplaySnapshotVersion = 2;
 static constexpr uint32_t kRustDeskVideoFrameAbiVersion = 2;
 static constexpr uint32_t kRustDeskTransportCapabilitiesVersion = 1;
-static constexpr uint32_t kRustDeskStrategyForceRelay = 1U << 0;
+static constexpr uint32_t kRustDeskStrategyTailnetPeer = 1U << 3;
 static constexpr uint32_t kRustDeskStrategyDirectIp = 1U << 1;
 static constexpr uint32_t kRustDeskStrategyAuto = 1U << 2;
 static constexpr uint32_t kRustDeskPeerTransportTcp = 1U << 0;
 static constexpr uint32_t kRustDeskPeerTransportUdpKcp = 1U << 1;
 static constexpr uint32_t kRustDeskReleaseStrategyMask =
-    kRustDeskStrategyForceRelay | kRustDeskStrategyDirectIp;
+    kRustDeskStrategyTailnetPeer | kRustDeskStrategyDirectIp;
 static_assert(sizeof(RustDeskFfiPeerFeatures) == 48,
               "RustDeskPeerFeaturesV1 ABI size changed; update both sides together");
 static_assert(offsetof(RustDeskFfiPeerFeatures, privacyGeneration) == 28);
@@ -3659,7 +3659,7 @@ int RustDeskBridge::connectInternal(
     const uint64_t serial = ++impl_->connectSerial;
     impl_->setState(ConnectionState::CONNECTING, "Connecting...", connectAdmission);
     const std::string connectionStrategy = cfg.rdConnectionStrategy.empty()
-        ? (cfg.rdDirectIp ? "direct_ip" : "force_relay")
+        ? (cfg.rdDirectIp ? "direct_ip" : "tailnet_peer")
         : cfg.rdConnectionStrategy;
 
     if (connectionStrategy == "auto") {
@@ -3672,7 +3672,13 @@ int RustDeskBridge::connectInternal(
             "[RustDesk] strategy=auto rejected fail-closed; NAT/fallback capability is unavailable");
         return -42;
     }
-    if (connectionStrategy != "force_relay" &&
+    if (connectionStrategy == "force_relay") {
+        impl_->setState(ConnectionState::ERROR,
+            "RDERR|stage=strategy|code=relay_peer_unverified|attempt=" + std::to_string(sessionId) +
+            "|detail=hbbr cannot authenticate the final desktop; use the peer Tailscale address", connectAdmission);
+        return -42;
+    }
+    if (connectionStrategy != "tailnet_peer" &&
         connectionStrategy != "direct_ip") {
         const std::string message =
             "RDERR|stage=strategy|code=invalid_strategy|attempt=" +
@@ -3688,6 +3694,17 @@ int RustDeskBridge::connectInternal(
         impl_->setState(ConnectionState::ERROR, message, connectAdmission);
         OH_LOG_ERROR(LOG_APP, "[RustDesk] connection strategy/direct mode mismatch rejected");
         return -44;
+    }
+
+#ifdef RUSTDESK_USE_REAL_CORE
+    if (mode_ != RustDeskMode::FFI) {
+#else
+    {
+#endif
+        impl_->setState(ConnectionState::ERROR,
+            "RDERR|stage=strategy|code=tailnet_peer_required|attempt=" + std::to_string(sessionId) +
+            "|detail=this core cannot authenticate the peer transport", connectAdmission);
+        return -42;
     }
 
     if (cfg.rdAuthMode == 1 && cfg.rdDirectIp) {
@@ -3738,7 +3755,7 @@ int RustDeskBridge::connectInternal(
             return -45;
         }
         const uint32_t requestedStrategy = connectionStrategy == "direct_ip"
-            ? kRustDeskStrategyDirectIp : kRustDeskStrategyForceRelay;
+            ? kRustDeskStrategyDirectIp : kRustDeskStrategyTailnetPeer;
         if ((transportCapabilities.connectionStrategyMask & requestedStrategy) == 0) {
             const std::string message =
                 "RDERR|stage=strategy|code=strategy_unavailable|attempt=" +
@@ -3869,8 +3886,7 @@ int RustDeskBridge::connectInternal(
                 OH_LOG_INFO(LOG_APP, "[RustDesk-FFI] direct_connection=true peerId=%{public}s port=%{public}d",
                     logHost.c_str(), ffiCfg.port);
             }
-            ffiCfgV6.connection_strategy = cfg.rdDirectIp ? 1 :
-                (cfg.rdConnectionStrategy == "auto" ? 2 : 0);
+            ffiCfgV6.connection_strategy = cfg.rdDirectIp ? 1 : 3;
             // UDP/KCP advertisement and AUTO remain product-gated until the
             // fixed hbbs/hbbr + controlled-peer device matrix is accepted.
             ffiCfgV6.nat_traversal_flags = 0;

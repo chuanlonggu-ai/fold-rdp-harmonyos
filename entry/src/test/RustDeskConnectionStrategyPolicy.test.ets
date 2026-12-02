@@ -8,9 +8,11 @@ import {
 export default function rustDeskConnectionStrategyPolicyTest(): void {
   describe('RustDeskConnectionStrategyPolicy', (): void => {
     it('maps_current_host_modes_to_explicit_supported_strategies', 0, (): void => {
-      expect(rustDeskConnectionStrategyForHost(false)).assertEqual('force_relay');
+      expect(rustDeskConnectionStrategyForHost(false)).assertEqual('tailnet_peer');
       expect(rustDeskConnectionStrategyForHost(true)).assertEqual('direct_ip');
-      expect(resolveRustDeskConnectionStrategy('force_relay', false).supported).assertTrue();
+      expect(resolveRustDeskConnectionStrategy('tailnet_peer', false).supported).assertTrue();
+      expect(resolveRustDeskConnectionStrategy('', false).strategy).assertEqual('tailnet_peer');
+      expect(resolveRustDeskConnectionStrategy('force_relay', false).code).assertEqual('relay_peer_unverified');
       expect(resolveRustDeskConnectionStrategy('direct_ip', true).supported).assertTrue();
     });
 
@@ -30,8 +32,8 @@ export default function rustDeskConnectionStrategyPolicyTest(): void {
 
     it('keeps_strategy_diagnostics_free_of_endpoints_and_credentials', 0, (): void => {
       const diagnostic = rustDeskConnectionStrategyDiagnostic(
-        resolveRustDeskConnectionStrategy('force_relay', false));
-      expect(diagnostic).assertEqual('strategy=force_relay, code=ready, supported=yes');
+        resolveRustDeskConnectionStrategy('tailnet_peer', false));
+      expect(diagnostic).assertEqual('strategy=tailnet_peer, code=ready, supported=yes');
     });
   });
 }

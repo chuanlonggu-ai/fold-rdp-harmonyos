@@ -297,7 +297,7 @@ export function defaultMoonlightSettings(): MoonlightSettings {
     network: {
       discovery: 'manualOrMdns',
       preferredAddressFamily: 'auto',
-      streamEncryption: 'auto',
+      streamEncryption: 'required',
       allowLegacySha1: false,
       meteredNetwork: 'ask',
       autoReconnect: true,

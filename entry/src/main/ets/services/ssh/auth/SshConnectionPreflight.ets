@@ -24,6 +24,7 @@ export interface SshPreflightInteraction {
   active: () => boolean;
   secret: (title: string, label: string) => Promise<string>;
   credential: (label: string, keys: SshCredentialKeyOption[]) => Promise<SshCredentialChoice>;
+  authorizeKey: (label: string) => Promise<boolean>;
   prompt: (request: SshAuthPromptRequest | null) => void;
   cancelled: () => void;
 }
@@ -127,6 +128,26 @@ export class SshConnectionPreflight {
     return choice;
   }
 
+  private async keyForLogin(id: string, used: SshKey[]): Promise<string> {
+    const vault = KeyVaultService.getInstance();
+    const key = vault.getSshKey(id);
+    if (key === undefined || key.privateKey.length === 0) { return ''; }
+    const checked = SshKey.fromJSON(key.toJSON());
+    if (key.locked && !(await this.interaction.authorizeKey(key.label))) {
+      throw new Error('SSH 私钥身份验证未完成');
+    }
+    if (!this.current() || !this.keyStillCurrent(checked)) { throw new Error('SSH 私钥状态已变化'); }
+    used.push(checked);
+    return checked.privateKey;
+  }
+
+  private keyStillCurrent(checked: SshKey): boolean {
+    const current = KeyVaultService.getInstance().getSshKey(checked.id);
+    return current !== undefined && current.privateKey === checked.privateKey &&
+      current.locked === checked.locked && current.userId === checked.userId &&
+      current.lockType === checked.lockType;
+  }
+
   private async keyPassphrase(key: string, saved: string, label: string): Promise<string> {
     const info = this.loader.inspectSshPrivateKey(key, saved);
     if (info.ok && (!info.encrypted || saved.length > 0)) { return info.encrypted ? saved : ''; }
@@ -137,7 +158,7 @@ export class SshConnectionPreflight {
     return passphrase;
   }
 
-  private async jumpHandoffs(host: RemoteHost, plan: SshProxyRuntimePlan): Promise<SshJumpHopHandoff[]> {
+  private async jumpHandoffs(host: RemoteHost, plan: SshProxyRuntimePlan, used: SshKey[]): Promise<SshJumpHopHandoff[]> {
     const handoffs: SshJumpHopHandoff[] = [];
     for (let index: number = 0; index < plan.route.hops.length; index++) {
       const hop = plan.route.hops[index];
@@ -151,7 +172,7 @@ export class SshConnectionPreflight {
         if (password.length === 0) { password = await this.secret('ProxyJump 认证', label + '的 SSH 密码'); }
       } else if (hop.authMethod === 'publickey') {
         const keyId: string = plan.hopKeyIds[index] || (legacy ? host.sshProxyKeyId : '');
-        key = KeyVaultService.getInstance().getSshKey(keyId)?.privateKey || '';
+        key = await this.keyForLogin(keyId, used);
         if (key.length === 0) { throw new Error(label + '的私钥不可用'); }
         passphrase = await this.keyPassphrase(key, legacy ? host.sshProxyKeyPassphrase : '', label);
       }
@@ -182,9 +203,10 @@ export class SshConnectionPreflight {
     try {
       const resumed: string = SshAuthenticatedHandoff.getInstance().resume(host, plan);
       if (resumed.length > 0) { this.cancel(); return resumed; }
+      const used: SshKey[] = [];
       let key: string = host.sshKeyData;
-      if (host.sshKeyId.length > 0) {
-        key = KeyVaultService.getInstance().getSshKey(host.sshKeyId)?.privateKey || '';
+      if (host.sshUseKey && host.sshKeyId.length > 0) {
+        key = await this.keyForLogin(host.sshKeyId, used);
       }
       let useKey: boolean = host.sshUseKey;
       let storedPassphrase: string = host.sshKeyPassphrase;
@@ -193,7 +215,7 @@ export class SshConnectionPreflight {
         // This device lacks the host's key (for example a continued session): ask for this connection only.
         const choice: SshCredentialChoice = await this.credential(host.username + '@' + host.host);
         if (choice.keyId.length > 0) {
-          key = KeyVaultService.getInstance().getSshKey(choice.keyId)?.privateKey || '';
+          key = await this.keyForLogin(choice.keyId, used);
           storedPassphrase = '';
           if (key.length === 0) { throw new Error('所选私钥不可用'); }
         } else {
@@ -206,7 +228,7 @@ export class SshConnectionPreflight {
       if (plan.proxyAuthRequired && (plan.route.type === 'http_connect' || plan.route.type === 'socks5')) {
         proxyPassword = await this.secret('代理认证', plan.proxyUsername + ' 的代理密码');
       }
-      const jumpHandoffs: SshJumpHopHandoff[] = await this.jumpHandoffs(host, plan);
+      const jumpHandoffs: SshJumpHopHandoff[] = await this.jumpHandoffs(host, plan, used);
       if (!this.current()) { throw new Error('SSH 主机或账号状态已变化，请重新连接'); }
       const pins = sshHostKeyPinsForRoute(host, plan);
       const settings: SshSettingsService = new SshSettingsService();
@@ -231,6 +253,9 @@ export class SshConnectionPreflight {
       };
       if (!await this.loader.waitForPendingTeardown() || !this.current()) {
         throw new Error('SSH 连接已取消或上一会话尚未清理');
+      }
+      if (!used.every((key: SshKey): boolean => this.keyStillCurrent(key))) {
+        throw new Error('SSH 私钥状态已变化，请重新连接');
       }
       const promise: SshNativeConnectPromise = this.loader.connectSshAsync(config, false);
       this.sessionId = promise.sessionId;

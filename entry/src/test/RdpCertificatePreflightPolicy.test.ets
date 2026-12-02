@@ -23,7 +23,7 @@ import {
   rdpCertificatePreflightAllowsRealConnection,
   rdpCertificateRoutePreflightAllowsRealConnection,
   rdpCertificatePreflightSkipAllowed,
-  rdpCertificatePreflightBypassHintAllowed,
+  rdpShouldUseLiveCertificateCheck,
   shouldRouteRdpCertificateAfterSheetDisappear,
   shouldShowRdpCertificateProbeSheetBeforeProbe,
   shouldEnableStandardRdpSecurityOnce,
@@ -209,7 +209,8 @@ export default function rdpCertificatePreflightPolicyTest() {
 
     it('certificate_validity_state_rejects_expired_and_unknown_values', 0, (): void => {
       expect(rdpCertificateValidityState(validBeforeMs, validAfterMs, nowMs)).assertEqual('valid');
-      expect(rdpCertificateValidityState(nowMs + 1, validAfterMs, nowMs)).assertEqual('invalid');
+      expect(rdpCertificateValidityState(nowMs + 1, validAfterMs, nowMs)).assertEqual('not_yet_valid');
+      expect(rdpCertificateValidityState(validAfterMs, validBeforeMs, nowMs)).assertEqual('invalid');
       expect(rdpCertificateValidityState(validBeforeMs, nowMs - 1, nowMs)).assertEqual('expired');
       expect(rdpCertificateValidityState(0, 0, nowMs)).assertEqual('unknown');
     });
@@ -349,19 +350,14 @@ export default function rdpCertificatePreflightPolicyTest() {
       expect(rdpCertificatePreflightSkipAllowed(false, 'direct_rdp')).assertFalse();
     });
 
-    it('offers_direct_bypass_hint_only_when_target_certificate_is_unavailable', 0, (): void => {
-      expect(rdpCertificatePreflightBypassHintAllowed(
-        false, 'direct_rdp', 'transportFailed', 'E-RDP-TARGET-DNS', false)).assertTrue();
-      expect(rdpCertificatePreflightBypassHintAllowed(
-        false, 'transparent_tcp_rdp', 'unavailable', 'E-RDP-PREFLIGHT-EXCEPTION', false))
-        .assertTrue();
-      expect(rdpCertificatePreflightBypassHintAllowed(
-        false, 'direct_rdp', 'unavailable', 'E-RDP-TARGET-CERT', true)).assertFalse();
-      expect(rdpCertificatePreflightBypassHintAllowed(
-        false, 'microsoft_rd_gateway', 'transportFailed', 'E-RDP-TARGET-DNS', false))
-        .assertFalse();
-      expect(rdpCertificatePreflightBypassHintAllowed(
-        true, 'direct_rdp', 'transportFailed', 'E-RDP-TARGET-DNS', false)).assertFalse();
+    it('uses_strict_live_verification_only_for_direct_advisory_results_without_a_certificate', 0, (): void => {
+      expect(rdpShouldUseLiveCertificateCheck('direct_rdp', false, true, ['TLS_PROBE_RESET'])).assertTrue();
+      expect(rdpShouldUseLiveCertificateCheck('transparent_tcp_rdp', false, true, [])).assertTrue();
+      expect(rdpShouldUseLiveCertificateCheck('direct_rdp', true, true, [])).assertFalse();
+      expect(rdpShouldUseLiveCertificateCheck('direct_rdp', false, false, [])).assertFalse();
+      expect(rdpShouldUseLiveCertificateCheck('microsoft_rd_gateway', false, true, [])).assertFalse();
+      expect(rdpShouldUseLiveCertificateCheck('direct_rdp', false, true, ['STANDARD_RDP_SECURITY'])).assertFalse();
+      expect(rdpShouldUseLiveCertificateCheck('direct_rdp', false, true, ['LEGACY_TLS'])).assertFalse();
     });
 
     it('standard_security_requires_an_explicit_continue_once', 0, (): void => {

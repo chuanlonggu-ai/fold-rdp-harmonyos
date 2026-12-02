@@ -49,7 +49,7 @@ export type DiagnosticRuntimeCodec =
   'unknown' | 'h264' | 'h265' | 'vp8' | 'vp9' | 'av1' | 'raw';
 
 export type DiagnosticRuntimePath =
-  'unknown' | 'direct' | 'relay' | 'gateway' | 'proxy';
+  'unknown' | 'direct' | 'relay' | 'gateway' | 'proxy' | 'tailnet_peer';
 
 export type DiagnosticPeerPlatform =
   'unknown' | 'windows' | 'macos' | 'linux' | 'android' | 'ios' | 'other';
@@ -484,7 +484,7 @@ const DIAGNOSTIC_RUNTIME_CODECS: DiagnosticRuntimeCodec[] = [
   'unknown', 'h264', 'h265', 'vp8', 'vp9', 'av1', 'raw'
 ];
 const DIAGNOSTIC_RUNTIME_PATHS: DiagnosticRuntimePath[] = [
-  'unknown', 'direct', 'relay', 'gateway', 'proxy'
+  'unknown', 'direct', 'relay', 'gateway', 'proxy', 'tailnet_peer'
 ];
 const DIAGNOSTIC_PEER_PLATFORMS: DiagnosticPeerPlatform[] = [
   'unknown', 'windows', 'macos', 'linux', 'android', 'ios', 'other'

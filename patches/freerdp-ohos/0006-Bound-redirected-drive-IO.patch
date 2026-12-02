@@ -1,0 +1,276 @@
+diff --git a/channels/drive/client/drive_main.c b/channels/drive/client/drive_main.c
+index e0d5488..e9a7974 100644
+--- a/channels/drive/client/drive_main.c
++++ b/channels/drive/client/drive_main.c
+@@ -47,6 +47,8 @@
+ #include <freerdp/channels/rdpdr.h>
+ 
+ #include "drive_file.h"
++#include "drive_quota.h"
++#include <pthread.h>
+ 
+ typedef struct
+ {
+@@ -226,7 +228,7 @@ static UINT drive_process_irp_create(DRIVE_DEVICE* drive, IRP* irp)
+ 			const BYTE buffer[] = { '\0' };
+ 			if (!drive_file_seek(file, allocationSize - sizeof(buffer)))
+ 				return ERROR_INTERNAL_ERROR;
+-			if (!drive_file_write(file, buffer, sizeof(buffer)))
++			if (!drive_file_write(file, buffer, sizeof(buffer)) || !drive_file_seek(file, allocationSize))
+ 				return ERROR_INTERNAL_ERROR;
+ 		}
+ 	}
+@@ -288,7 +290,12 @@ static UINT drive_process_irp_read(DRIVE_DEVICE* drive, IRP* irp)
+ 	Stream_Read_UINT64(irp->input, Offset);
+ 	file = drive_get_file_by_id(drive, irp->FileId);
+ 
+-	if (!file)
++	if (!drive_quota_read_allowed(Length))
++	{
++		irp->IoStatus = STATUS_INVALID_PARAMETER;
++		Length = 0;
++	}
++	else if (!file)
+ 	{
+ 		irp->IoStatus = STATUS_UNSUCCESSFUL;
+ 		Length = 0;
+@@ -362,7 +369,7 @@ static UINT drive_process_irp_write(DRIVE_DEVICE* drive, IRP* irp)
+ 		irp->IoStatus = drive_map_windows_err(GetLastError());
+ 		Length = 0;
+ 	}
+-	else if (!drive_file_write(file, ptr, Length))
++	else if (!drive_file_write(file, ptr, Length) || !drive_file_seek(file, Offset + Length))
+ 	{
+ 		irp->IoStatus = drive_map_windows_err(GetLastError());
+ 		Length = 0;
+@@ -719,6 +726,92 @@ static UINT drive_process_irp_device_control(WINPR_ATTR_UNUSED DRIVE_DEVICE* dri
+ 	return CHANNEL_RC_OK;
+ }
+ 
++/* The OHOS drive points to this account/host's private staging folder. Check
++ * all size-changing RDPDR requests at the filesystem boundary, including
++ * allocation during CREATE and EOF/AllocationInformation. Hold the directory
++ * lock until buffered writes are visible to the next instance. */
++static pthread_mutex_t driveVolumeMutex = PTHREAD_MUTEX_INITIALIZER;
++
++typedef UINT (*DRIVE_IRP_HANDLER)(DRIVE_DEVICE*, IRP*);
++
++static UINT drive_process_quota_irp(DRIVE_DEVICE* drive, IRP* irp, DRIVE_IRP_HANDLER handle)
++{
++	if (!irp->input || !irp->output || !Stream_CheckAndLogRequiredLength(TAG, irp->input, 32))
++		return ERROR_INVALID_DATA;
++	const size_t position = Stream_GetPosition(irp->input);
++	uint64_t end = 0, physical = 0;
++	bool mayCreate = false;
++	if (irp->MajorFunction == IRP_MJ_CREATE)
++	{
++		Stream_Seek(irp->input, 4);
++		end = Stream_Get_UINT64(irp->input);
++		Stream_Seek(irp->input, 8);
++		const uint32_t disposition = Stream_Get_UINT32(irp->input);
++		mayCreate = disposition != FILE_OPEN && disposition != FILE_OVERWRITE;
++		physical = end;
++	}
++	else if (irp->MajorFunction == IRP_MJ_WRITE)
++	{
++		physical = Stream_Get_UINT32(irp->input);
++		const uint64_t offset = Stream_Get_UINT64(irp->input);
++		end = offset > UINT64_MAX - physical ? UINT64_MAX : offset + physical;
++	}
++	else
++	{
++		const uint32_t info = Stream_Get_UINT32(irp->input);
++		const uint32_t length = Stream_Get_UINT32(irp->input);
++		if (info != FileEndOfFileInformation && info != FileAllocationInformation)
++		{
++			if (!Stream_SetPosition(irp->input, position))
++				return ERROR_INVALID_DATA;
++			return handle(drive, irp);
++		}
++		Stream_Seek(irp->input, 24);
++		if (length != 8 || !Stream_CheckAndLogRequiredLength(TAG, irp->input, 8))
++			return ERROR_INVALID_DATA;
++		end = Stream_Get_UINT64(irp->input);
++	}
++	if (!Stream_SetPosition(irp->input, position))
++		return ERROR_INVALID_DATA;
++	if (!end && !mayCreate)
++		return handle(drive, irp);
++
++	char* path = ConvertWCharToUtf8Alloc(drive->path, NULL);
++	const int fd = path ? open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
++	free(path);
++	bool allowed = false;
++	const bool locked = fd >= 0 && flock(fd, LOCK_EX) == 0 && pthread_mutex_lock(&driveVolumeMutex) == 0;
++	if (locked)
++	{
++		uint64_t oldSize = 0;
++		bool measured = true;
++		if (irp->MajorFunction != IRP_MJ_CREATE)
++		{
++			BY_HANDLE_FILE_INFORMATION info = { 0 };
++			DRIVE_FILE* file = drive_get_file_by_id(drive, irp->FileId);
++			measured = file && !file->is_dir &&
++			           GetFileInformationByHandle(file->file_handle, &info) && info.nNumberOfLinks == 1;
++			oldSize = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
++		}
++		const uint64_t growth = end > oldSize ? end - oldSize : 0;
++		/* Non-growing truncation helps the user recover even when already full. */
++		allowed = measured && ((irp->MajorFunction == IRP_MJ_SET_INFORMATION && !growth) ||
++		          drive_quota_allows(fd, growth, physical > growth ? physical : growth, mayCreate));
++	}
++	const UINT rc = allowed ? handle(drive, irp) : CHANNEL_RC_OK;
++	if (locked)
++		pthread_mutex_unlock(&driveVolumeMutex);
++	if (fd >= 0)
++		close(fd);
++	if (allowed)
++		return rc;
++	irp->IoStatus = STATUS_DISK_FULL;
++	Stream_Write_UINT32(irp->output, 0);
++	if (irp->MajorFunction != IRP_MJ_SET_INFORMATION)
++		Stream_Write_UINT8(irp->output, 0);
++	return CHANNEL_RC_OK;
++}
++
+ static UINT drive_evaluate(UINT error, IRP* irp)
+ {
+ 	WINPR_ASSERT(irp);
+@@ -750,7 +843,7 @@ static UINT drive_process_irp(DRIVE_DEVICE* drive, IRP* irp)
+ 	switch (irp->MajorFunction)
+ 	{
+ 		case IRP_MJ_CREATE:
+-			error = drive_process_irp_create(drive, irp);
++			error = drive_process_quota_irp(drive, irp, drive_process_irp_create);
+ 			break;
+ 
+ 		case IRP_MJ_CLOSE:
+@@ -762,7 +855,7 @@ static UINT drive_process_irp(DRIVE_DEVICE* drive, IRP* irp)
+ 			break;
+ 
+ 		case IRP_MJ_WRITE:
+-			error = drive_process_irp_write(drive, irp);
++			error = drive_process_quota_irp(drive, irp, drive_process_irp_write);
+ 			break;
+ 
+ 		case IRP_MJ_QUERY_INFORMATION:
+@@ -770,7 +863,7 @@ static UINT drive_process_irp(DRIVE_DEVICE* drive, IRP* irp)
+ 			break;
+ 
+ 		case IRP_MJ_SET_INFORMATION:
+-			error = drive_process_irp_set_information(drive, irp);
++			error = drive_process_quota_irp(drive, irp, drive_process_irp_set_information);
+ 			break;
+ 
+ 		case IRP_MJ_QUERY_VOLUME_INFORMATION:
+diff --git a/channels/drive/client/drive_quota.h b/channels/drive/client/drive_quota.h
+new file mode 100644
+index 0000000..c0adf73
+--- /dev/null
++++ b/channels/drive/client/drive_quota.h
+@@ -0,0 +1,105 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++#ifndef FREERDP_CHANNEL_DRIVE_QUOTA_H
++#define FREERDP_CHANNEL_DRIVE_QUOTA_H
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <unistd.h>
++
++#define DRIVE_READ_LIMIT (UINT32_C(4) * 1024 * 1024)
++#define DRIVE_SHARE_LIMIT (UINT64_C(2) * 1024 * 1024 * 1024)
++#define DRIVE_SPACE_RESERVE (UINT64_C(256) * 1024 * 1024)
++#define DRIVE_ENTRY_LIMIT 8192
++#define DRIVE_DEPTH_LIMIT 32
++
++static bool drive_quota_read_allowed(uint32_t length)
++{
++	return length <= DRIVE_READ_LIMIT;
++}
++
++/* Measure logical sizes so sparse extensions cannot bypass the limit. Directory
++ * descriptors are rooted, and traversal never follows symlinks. Fail closed on
++ * races, unreadable entries and excessively deep/large trees. */
++static bool drive_quota_walk(int fd, unsigned depth, uint64_t* bytes, unsigned* entries)
++{
++	DIR* dir = fdopendir(fd);
++	if (!dir)
++	{
++		close(fd);
++		return false;
++	}
++	bool ok = false;
++	for (;;)
++	{
++		errno = 0;
++		const struct dirent* item = readdir(dir);
++		if (!item)
++		{
++			ok = (errno == 0);
++			break;
++		}
++		if ((strcmp(item->d_name, ".") == 0) || (strcmp(item->d_name, "..") == 0))
++			continue;
++		struct stat st;
++		if (++(*entries) > DRIVE_ENTRY_LIMIT ||
++		    fstatat(fd, item->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0)
++			break;
++		if (S_ISDIR(st.st_mode))
++		{
++			if (depth >= DRIVE_DEPTH_LIMIT)
++				break;
++			const int child = openat(fd, item->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++			if (child < 0 || !drive_quota_walk(child, depth + 1, bytes, entries))
++				break;
++		}
++		else if (S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_nlink == 1)
++		{
++			if ((uint64_t)st.st_size > DRIVE_SHARE_LIMIT - *bytes)
++				break;
++			*bytes += (uint64_t)st.st_size;
++		}
++		else
++			break;
++	}
++	closedir(dir);
++	return ok;
++}
++
++static bool drive_quota_space_ok(uint64_t available, uint64_t required)
++{
++	return available >= DRIVE_SPACE_RESERVE && required <= available - DRIVE_SPACE_RESERVE;
++}
++
++/* Caller holds an exclusive lock on a separately opened directory fd through
++ * the filesystem operation. Include sparse rewrites in the free-space check. */
++static bool drive_quota_allows(int fd, uint64_t growth, uint64_t physical, bool mayCreate)
++{
++	struct statvfs fs;
++	if (fstatvfs(fd, &fs) != 0 || fs.f_frsize == 0)
++		return false;
++	uint64_t available = fs.f_bavail > UINT64_MAX / fs.f_frsize ? UINT64_MAX :
++	                     (uint64_t)fs.f_bavail * fs.f_frsize;
++	/* Charge at least one filesystem block for new entries. */
++	if (mayCreate && physical < fs.f_frsize)
++		physical = fs.f_frsize;
++	if (!drive_quota_space_ok(available, physical))
++		return false;
++	if (!growth && !mayCreate)
++		return true;
++	if (growth > DRIVE_SHARE_LIMIT)
++		return false;
++	uint64_t used = 0;
++	unsigned count = 0;
++	const int scan = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++	return scan >= 0 && drive_quota_walk(scan, 0, &used, &count) &&
++	       growth <= DRIVE_SHARE_LIMIT - used && (!mayCreate || count < DRIVE_ENTRY_LIMIT);
++}
++
++#endif

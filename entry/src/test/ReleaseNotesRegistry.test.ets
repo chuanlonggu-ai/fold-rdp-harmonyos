@@ -13,11 +13,17 @@ function containsPage(pages: ReleaseNotePage[], id: string): boolean {
 export default function releaseNotesRegistryTest(): void {
   describe('ReleaseNotesRegistry', (): void => {
     it('lists_the_current_fold_release_notes', 0, (): void => {
-      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.4');
+      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.10');
       const pages: ReleaseNotePage[] = pagesForReleasedVersion(CURRENT_RELEASE_VERSION);
-      expect(pages.length).assertEqual(1);
-      expect(currentReleasePageCount()).assertEqual(1);
-      expect(pages[0].id).assertEqual('fold-connect-time');
+      expect(pages.length).assertEqual(2);
+      expect(currentReleasePageCount()).assertEqual(2);
+      expect(pages[0].id).assertEqual('rdp-connect-confirmation');
+      expect(pagesForReleasedVersion('1.2.9')[0].id).assertEqual('verified-remote-transport');
+      expect(pagesForReleasedVersion('1.2.8')[0].id).assertEqual('session-diagnostics-quality');
+      expect(pagesForReleasedVersion('1.2.7')[0].id).assertEqual('vnc-primary-monitor');
+      expect(pagesForReleasedVersion('1.2.6')[0].id).assertEqual('vnc-monitor-layout');
+      expect(pagesForReleasedVersion('1.2.5')[0].id).assertEqual('vnc-monitor-windows');
+      expect(pagesForReleasedVersion('1.2.4')[0].id).assertEqual('fold-connect-time');
       expect(pagesForReleasedVersion('1.2.1')[0].id).assertEqual('release-open-source');
       pages.forEach((page: ReleaseNotePage): void => { expect((page.tag ?? '').length > 0).assertTrue(); });
     });

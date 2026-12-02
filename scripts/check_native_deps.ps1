@@ -72,19 +72,17 @@ if (Test-Path $cargoToml) {
 
 # ---- OpenSSL static libs ----
 Write-Host "[6/8] OpenSSL static libs"
-$osslArm64 = Join-Path $PROJECT "libs\openssl\arm64-v8a\libssl.a"
-$osslX64   = Join-Path $PROJECT "libs\openssl\x86_64\libssl.a"
-# Check alternate path too
-if (-not (Test-Path $osslArm64)) {
-    $osslArm64 = Join-Path $PROJECT "libs\openssl-3.4.1\arm64-v8a\libssl.a"
-    $osslX64   = Join-Path $PROJECT "libs\openssl-3.4.1\x86_64\libssl.a"
-}
-if ((Test-Path $osslArm64) -and (Test-Path $osslX64)) {
-    Pass "OpenSSL static libs present for both ABIs"
-} elseif (Test-Path $osslArm64) {
-    Pass "OpenSSL static libs present for arm64 (x86_64 may be pending)"
-} else {
-    Warn "OpenSSL static libs not found at expected paths"
+foreach ($abi in @('arm64-v8a','x86_64')) {
+    $openssl = Join-Path $PROJECT "libs/openssl/install/$abi"
+    $header = Join-Path $openssl 'include/openssl/opensslv.h'
+    if ((Test-Path "$openssl/lib/libssl.a" -PathType Leaf) -and
+        (Test-Path "$openssl/lib/libcrypto.a" -PathType Leaf) -and
+        (Test-Path $header -PathType Leaf) -and
+        (Select-String -Quiet -Path $header -Pattern 'OPENSSL_VERSION_STR\s+"3\.5\.9"')) {
+        Pass "OpenSSL 3.5.9 static libraries and headers present for $abi"
+    } else {
+        Fail "OpenSSL 3.5.9 static libraries or headers missing for $abi"
+    }
 }
 
 # ---- libssh2 static libs ----

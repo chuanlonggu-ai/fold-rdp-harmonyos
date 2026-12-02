@@ -82,6 +82,7 @@ export function formatTrafficBytes(bytes: number): string {
 }
 
 export function trafficScopeLabel(scope: string): string {
+  if (scope === 'vnc-transport-payload') { return 'VNC 传输载荷'; }
   if (scope === 'rdp-tcp-payload') { return 'RDP TCP（含 TLS/网关封装）'; }
   if (scope === 'rustdesk-peer-udp-payload') { return '主串流 UDP（含 KCP 重传）'; }
   if (scope === 'rustdesk-peer-tcp-payload') { return '主串流 TCP（含协议加密）'; }

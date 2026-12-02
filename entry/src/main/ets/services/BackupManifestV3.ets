@@ -266,7 +266,8 @@ function redactRemoteHostDisplayConfig(
           }
           continue;
         }
-        if (REMOTE_HOST_EXTENSION_SAFE.indexOf(key) >= 0 &&
+        // A legacy display may itself embed another local display. Never carry its opaque JSON.
+        if (key !== 'localdisplayconfig' && REMOTE_HOST_EXTENSION_SAFE.indexOf(key) >= 0 &&
           typeof extension[key] === 'string') {
           safeExtension[key] = extension[key];
         } else {
@@ -353,8 +354,8 @@ function vncRowIsTombstone(row: Record<string, string>): boolean {
 
 function vncRowIsPortable(row: Record<string, string>): boolean {
   const recordType: string = row['recordtype'] || '';
-  return recordType !== 'secret' && recordType !== 'trust' &&
-    !vncRowIsTombstone(row);
+  return (recordType === 'host' || recordType === 'settings' || recordType === 'gateway') &&
+    !row['ciphertext'] && !vncRowIsTombstone(row);
 }
 
 /**
@@ -400,9 +401,15 @@ function redactExtensionRows(
       try {
         const source: Record<string, string> =
           JSON.parse(next['payload'] || '{}') as Record<string, string>;
-      const payload: Record<string, string> = {};
-      const keys: string[] = Object.keys(source);
-      for (let k = 0; k < keys.length; k++) {
+        const payload: Record<string, string> = {};
+        const keys: string[] = Object.keys(source);
+        for (let k = 0; k < keys.length; k++) {
+          if (keys[k] === 'localdisplayconfig') {
+            const display = redactRemoteHostDisplayConfig(source[keys[k]], retainDeviceTrust);
+            if (display.value !== '') { payload[keys[k]] = display.value; }
+            removedDeviceTrustFields += display.removedDeviceTrustFields;
+            continue;
+          }
           const trustKey: boolean = REMOTE_HOST_EXTENSION_TRUST.indexOf(keys[k]) >= 0;
           if (trustKey && !retainDeviceTrust) {
             removedDeviceTrustFields++;
@@ -585,6 +592,13 @@ export function fullPortableBackupData(
           tables[names[i]] || [], 'full', false);
       fullTables[names[i]] = portable.rows;
       excludedRows += portable.excludedRows;
+    } else if (names[i] === 'usersettings') {
+      const safeSettings: Array<Record<string, string>> = [];
+      for (const source of tables[names[i]] || []) {
+        const safe = redactUserSettingRow(source);
+        if (safe !== null) { safeSettings.push(safe); } else { excludedRows++; }
+      }
+      fullTables[names[i]] = safeSettings;
     } else if (names[i] === 'remotehosts') {
       const sourceRows: Array<Record<string, string>> = tables[names[i]] || [];
       const safeRows: Array<Record<string, string>> = [];
@@ -729,6 +743,123 @@ export function withoutPortableSecretFields(
 function secretValueIsCiphertext(value: string): boolean {
   const kind: CryptoEnvelopeKind = classifyCryptoEnvelope(value);
   return kind === 'legacy_v1' || kind === 'vnc_v2' || kind === 'scoped_v3';
+}
+
+/** A restore has no authority to remove or change an existing host's device lock. */
+export function portableHostLockWouldWeaken(currentType: string, currentPayload: string,
+  incomingType: string, incomingPayload: string): boolean {
+  if (currentType !== 'host') { return false; }
+  const current = JSON.parse(currentPayload) as Record<string, Object>;
+  if (current['locked'] !== true) { return false; }
+  if (incomingType !== 'host') { return true; }
+  const incoming = JSON.parse(incomingPayload) as Record<string, Object>;
+  return incoming['locked'] !== true || (current['lockType'] || 0) !== (incoming['lockType'] || 0);
+}
+
+/** Rewrites only the owned snapshot/restore plan, before portable I/O or RDB writes. */
+export type PortableSecretTransform =
+  (table: string, id: string, field: string, value: string) => string;
+
+function applyPortableValue(row: Record<string, string>, column: string, table: string,
+  id: string, field: string, transform: PortableSecretTransform): void {
+  const value: string = row[column];
+  if (value === undefined || value === '') { return; }
+  if (typeof value !== 'string') { throw new Error('Invalid portable secret'); }
+  row[column] = transform(table, id, field, value);
+}
+
+function protectHostPayload(payload: Record<string, string>, id: string,
+  transform: PortableSecretTransform): void {
+  for (const field of REMOTE_HOST_EXTENSION_SECRET_KEYS) {
+    applyPortableValue(payload, field, field === 'password' ? 'remotehosts' : 'localextensions/remotehosts',
+      id, field === 'password' ? 'passward' : field, transform);
+  }
+}
+
+function protectDisplayPayload(row: Record<string, string>, field: string, id: string,
+  transform: PortableSecretTransform, depth: number = 0): void {
+  if (!row[field]) { return; }
+  if (depth > 2) { throw new Error('Invalid nested portable display settings'); }
+  const display = JSON.parse(row[field]) as Record<string, Object>;
+  if (!display || typeof display !== 'object' || Array.isArray(display)) {
+    throw new Error('Invalid portable display settings');
+  }
+  const nested = display[REMOTE_HOST_EXTENSION_KEY] as Record<string, string>;
+  if (nested === undefined) { return; }
+  if (!nested || typeof nested !== 'object' || Array.isArray(nested)) {
+    throw new Error('Invalid portable display extension');
+  }
+  protectHostPayload(nested, id, transform);
+  applyPortableValue(nested, 'sshkeydata', 'remotehosts', id, 'sshkeydata', transform);
+  applyPortableValue(nested, 'passward', 'remotehosts', id, 'passward', transform);
+  protectDisplayPayload(nested, 'localdisplayconfig', id, transform, depth + 1);
+  row[field] = JSON.stringify(display);
+}
+
+export function preparePortableSecrets(data: PortableBackupData, transform: PortableSecretTransform,
+  transformVnc: (row: Record<string, string>) => void): void {
+  for (const table of Object.keys(SECRET_COLUMNS)) {
+    for (const row of data.tables[table] || []) {
+      const id: string = row['id'];
+      for (const field of SECRET_COLUMNS[table]) {
+        if (field !== 'accountsjson') {
+          applyPortableValue(row, field, table, id,
+            table === 'remotehosts' && field === 'password' ? 'passward' : field, transform);
+          continue;
+        }
+        if (!row[field]) { continue; }
+        const accounts = JSON.parse(row[field]) as Array<Record<string, string>>;
+        if (!Array.isArray(accounts)) { throw new Error('Invalid relay account list'); }
+        for (const account of accounts) {
+          if (!account || typeof account !== 'object' || Array.isArray(account) ||
+            (account['password'] && !account['id'])) { throw new Error('Invalid relay account'); }
+          applyPortableValue(account, 'password', table, id, 'accounts/' + account['id'] + '/password', transform);
+        }
+        row[field] = JSON.stringify(accounts);
+      }
+      if (table === 'remotehosts') { protectDisplayPayload(row, 'displayconfig', id, transform); }
+    }
+  }
+  for (const row of data.extensions) {
+    const table: string = row['tablename'];
+    if (table !== 'remotehosts' && table !== 'rdprestrictedadminsecrets') { continue; }
+    const payload = JSON.parse(row['payload'] || '{}') as Record<string, string>;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new Error('Invalid portable extension');
+    }
+    const id: string = row['recordid'];
+    if (table === 'remotehosts') {
+      protectHostPayload(payload, id, transform);
+      protectDisplayPayload(payload, 'localdisplayconfig', id, transform);
+    } else {
+      applyPortableValue(payload, 'hash', table, id, 'hash', transform);
+      applyPortableValue(payload, 'binding', table, id, 'binding', transform);
+    }
+    row['payload'] = JSON.stringify(payload);
+  }
+  for (const row of (data.tables['vncrecordv2'] || []).concat(data.localTables['vnclocalrecords'] || [])) {
+    if (row['ciphertext']) { transformVnc(row); }
+  }
+}
+
+/** Validate framing when a fresh device must adopt ciphertext before the first unlock. */
+export function portableEnvelopeHasValidFrame(value: string): boolean {
+  if (!secretValueIsCiphertext(value)) { return false; }
+  const parts: string[] = value.split(':');
+  try {
+    const decoder = new util.Base64Helper();
+    for (let i = 1; i < parts.length; i++) {
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(parts[i]) || parts[i].length % 4 !== 0) { return false; }
+    }
+    if (parts.length === 4) {
+      const header = JSON.parse(new util.TextDecoder('utf-8').decodeToString(
+        decoder.decodeSync(parts[1]))) as Record<string, Object>;
+      if (!header || typeof header !== 'object' || !header['table'] || !header['fieldName'] ||
+          !header['recordId'] || !header['scope']) { return false; }
+    }
+    return decoder.decodeSync(parts[parts.length - 2]).length === 12 &&
+      decoder.decodeSync(parts[parts.length - 1]).length > 16;
+  } catch (_error) { return false; }
 }
 
 function relayAccountsCarryCiphertext(raw: string): boolean {

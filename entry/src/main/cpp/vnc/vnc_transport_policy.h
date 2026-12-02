@@ -13,7 +13,8 @@
 #include <string>
 
 inline bool vncNativeTransportIsAvailable(const std::string& transport) {
-    return transport == "direct_tcp" || transport == "ultravnc_repeater";
+    // Current gateway contracts authenticate at most the first hop.
+    return transport == "direct_tcp";
 }
 
 /** A HarmonyOS VNC client is a viewer; mode2 is the repeater's server side. */

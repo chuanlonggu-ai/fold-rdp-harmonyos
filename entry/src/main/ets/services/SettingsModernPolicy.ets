@@ -192,9 +192,7 @@ export function settingsVncTransportLabel(transport: string): string {
 }
 
 export function settingsVncSecurityLabel(policy: string): string {
-  if (policy === 'secure_only') { return '仅加密连接'; }
-  if (policy === 'allow_plaintext') { return '允许明文'; }
-  return '可信网络可明文';
+  return policy === 'secure_only' ? '仅 TLS' : 'TLS 或BackToPC';
 }
 
 /** VNC 显示与画面 as its sheet names the choice (displayScaleMode, not the legacy scalingMode). */

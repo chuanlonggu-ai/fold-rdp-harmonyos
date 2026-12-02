@@ -32,9 +32,9 @@ pub struct RendezvousClient {
     stream: Option<TcpStream>,
     state: RdState,
     secure_key: Option<[u8; 32]>,
+    protected_peer: bool,
     tx_seq: u64,
     rx_seq: u64,
-    pending: Option<RendezvousMessage>,
     connect_epoch: Option<u64>,
 }
 
@@ -363,9 +363,9 @@ impl RendezvousClient {
             stream: None,
             state: RdState::Disconnected,
             secure_key: None,
+            protected_peer: false,
             tx_seq: 0,
             rx_seq: 0,
-            pending: None,
             connect_epoch: None,
         }
     }
@@ -394,16 +394,27 @@ impl RendezvousClient {
         secure: bool,
         timeout: Duration,
     ) -> io::Result<()> {
+        self.connect_for_route(host, port, server_key, secure, false, timeout)
+    }
+
+    pub(crate) fn connect_for_route(
+        &mut self, host: &str, port: u16, server_key: &str, secure: bool,
+        require_mesh: bool, timeout: Duration,
+    ) -> io::Result<()> {
+        self.disconnect();
         self.state = RdState::Connecting;
         self.ensure_not_cancelled("rendezvous connect")?;
         let deadline = Instant::now() + timeout;
 
-        let stream = match self.connect_epoch {
-            Some(epoch) => {
-                net::connect_tcp_host_cancellable(host, port, "rendezvous", timeout, epoch)?
+        let stream = if require_mesh {
+            crate::mesh_transport::dial(host, port, timeout)?
+        } else {
+            match self.connect_epoch {
+                Some(epoch) => net::connect_tcp_host_cancellable(host, port, "rendezvous", timeout, epoch)?,
+                None => net::connect_tcp_host(host, port, "rendezvous", timeout)?,
             }
-            None => net::connect_tcp_host(host, port, "rendezvous", timeout)?,
         };
+        self.protected_peer = require_mesh;
 
         let remaining = remaining_timeout(deadline, "rendezvous handshake")?;
         stream.set_read_timeout(Some(remaining))?;
@@ -411,7 +422,10 @@ impl RendezvousClient {
 
         self.stream = Some(stream);
         if secure {
-            self.secure_tcp(server_key)?;
+            if let Err(error) = self.secure_tcp(server_key) {
+                self.disconnect();
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -422,6 +436,7 @@ impl RendezvousClient {
         local_address: SocketAddr,
         timeout: Duration,
     ) -> io::Result<()> {
+        self.disconnect();
         self.state = RdState::Connecting;
         let stream = match self.connect_epoch {
             Some(epoch) => net::connect_tcp_socket_addresses_bound_cancellable(
@@ -807,7 +822,7 @@ impl RendezvousClient {
             )),
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("expected TestNatResponse, got: {:?}", other),
+                "unexpected message while waiting for TestNatResponse",
             )),
         }
     }
@@ -829,7 +844,7 @@ impl RendezvousClient {
             Some(RendezvousMessage_oneof_union::register_pk_response(_)) => Ok(()),
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("expected RegisterPkResponse, got: {:?}", other),
+                "unexpected message while waiting for RegisterPkResponse",
             )),
         }
     }
@@ -911,7 +926,7 @@ impl RendezvousClient {
             }
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("expected RelayResponse, got: {:?}", other),
+                "unexpected message while waiting for RelayResponse",
             )),
         }
     }
@@ -948,16 +963,9 @@ impl RendezvousClient {
     ) -> io::Result<TcpStream> {
         self.ensure_not_cancelled("relay connect")?;
         let deadline = Instant::now() + timeout;
-        let mut stream = match self.connect_epoch {
-            Some(epoch) => net::connect_tcp_endpoint_cancellable(
-                relay_server,
-                relay_fallback_port,
-                "relay",
-                timeout,
-                epoch,
-            )?,
-            None => net::connect_tcp_endpoint(relay_server, relay_fallback_port, "relay", timeout)?,
-        };
+        // A relay ticket authorizes a connection even when the optional shared
+        // key is empty. Protect this hop independently from any later peer session.
+        let mut stream = net::mesh_relay_endpoint(relay_server, relay_fallback_port, timeout)?;
         stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         stream.set_write_timeout(Some(
             remaining_timeout(deadline, "relay request write")?.min(Duration::from_secs(10)),
@@ -1046,7 +1054,7 @@ impl RendezvousClient {
     pub fn disconnect(&mut self) {
         self.stream.take();
         self.secure_key = None;
-        self.pending = None;
+        self.protected_peer = false;
         self.state = RdState::Disconnected;
     }
 
@@ -1060,12 +1068,8 @@ impl RendezvousClient {
                 self.reply_key_exchange(ex, server_key)?;
                 Ok(())
             }
-            other => {
-                let mut pending = RendezvousMessage::new();
-                pending.union = other;
-                self.pending = Some(pending);
-                Ok(())
-            }
+            _ => Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                "RustDesk rendezvous did not authenticate; refusing to send credentials")),
         }
     }
 
@@ -1176,6 +1180,19 @@ impl RendezvousClient {
 
     fn send_message(&mut self, msg: &RendezvousMessage) -> io::Result<()> {
         self.ensure_not_cancelled("rendezvous request")?;
+        let credentials = match msg.union.as_ref() {
+            Some(RendezvousMessage_oneof_union::punch_hole_request(req)) =>
+                Some((req.get_token(), req.get_licence_key())),
+            Some(RendezvousMessage_oneof_union::request_relay(req)) =>
+                Some((req.get_token(), req.get_licence_key())),
+            _ => None,
+        };
+        if let Some((token, key)) = credentials {
+            if !self.protected_peer && (!token.is_empty() || crypto::normalized_server_public_key(key).is_none()) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                    "RustDesk credentials require an authenticated protected connection"));
+            }
+        }
         let payload = msg
             .write_to_bytes()
             .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
@@ -1188,10 +1205,6 @@ impl RendezvousClient {
     }
 
     fn read_message_until(&mut self, deadline: Instant) -> io::Result<RendezvousMessage> {
-        if let Some(msg) = self.pending.take() {
-            return Ok(msg);
-        }
-
         let payload = self.read_payload_until(deadline)?;
         protobuf::parse_from_bytes(&payload)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
@@ -1654,6 +1667,19 @@ mod tests {
         let mut message = RendezvousMessage::new();
         message.union = Some(RendezvousMessage_oneof_union::test_nat_response(response));
         message.write_to_bytes().expect("serialize NAT response")
+    }
+
+    #[test]
+    fn token_messages_require_an_authenticated_channel_before_writing() {
+        let mut client = RendezvousClient::new();
+        let punch = punch_hole_request_message("peer", "", "fixture",
+            &RendezvousRouteOptions::force_relay(), ConnType::DEFAULT_CONN);
+        assert_eq!(client.send_message(&punch).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let mut req = RequestRelay::new();
+        req.set_token("fixture".into());
+        let mut message = RendezvousMessage::new();
+        message.union = Some(RendezvousMessage_oneof_union::request_relay(req));
+        assert_eq!(client.send_message(&message).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
@@ -2171,7 +2197,7 @@ mod tests {
         rd.connect("127.0.0.1", port, "", false)
             .expect("connect future failure fixture");
         let error = rd
-            .request_force_relay("peer-123", "key", "", ConnType::DEFAULT_CONN)
+            .request_force_relay("peer-123", "", "", ConnType::DEFAULT_CONN)
             .expect_err("future failure enum must remain a non-authoritative refusal");
         assert_eq!(error.kind(), ErrorKind::Other);
         server_thread.join().expect("future failure fixture thread");
@@ -2202,7 +2228,7 @@ mod tests {
         rd.connect("127.0.0.1", port, "", false)
             .expect("connect rendezvous");
         let info = rd
-            .request_force_relay("peer-123", "key", "", ConnType::DEFAULT_CONN)
+            .request_force_relay("peer-123", "", "", ConnType::DEFAULT_CONN)
             .expect("force relay");
         assert!(info.relay_server.is_empty(), "no relay server expected");
         assert_eq!(
@@ -2242,7 +2268,7 @@ mod tests {
         rd.connect("127.0.0.1", port, "", false)
             .expect("connect rendezvous");
         let info = rd
-            .request_force_relay("peer-123", "key", "", ConnType::DEFAULT_CONN)
+            .request_force_relay("peer-123", "", "", ConnType::DEFAULT_CONN)
             .expect("parse relay route");
         assert_eq!(
             info.peer_candidates,
@@ -2290,7 +2316,7 @@ mod tests {
         rd.connect("127.0.0.1", port, "", false)
             .expect("connect rendezvous");
         let info = rd
-            .request_force_relay("peer-123", "key", "", ConnType::FILE_TRANSFER)
+            .request_force_relay("peer-123", "", "", ConnType::FILE_TRANSFER)
             .expect("retry should obtain relay route");
         assert_eq!(info.relay_server, "relay.example:21117");
         assert_eq!(info.relay_uuid.as_deref(), Some("file-transfer-route"));
@@ -2322,7 +2348,7 @@ mod tests {
         let error = rd
             .request_route_with_timeout(
                 "peer-123",
-                "key",
+                "",
                 "",
                 ConnType::DEFAULT_CONN,
                 RendezvousRouteOptions::force_relay(),
@@ -2409,6 +2435,7 @@ mod tests {
             .local_addr()
             .expect("listener address missing")
             .port();
+        crate::mesh_transport::authorize_mock_peer(port);
         let accept_thread = thread::spawn(move || {
             let (mut stream, _) = listener
                 .accept()
@@ -2443,6 +2470,7 @@ mod tests {
             .local_addr()
             .expect("listener address missing")
             .port();
+        crate::mesh_transport::authorize_mock_peer(port);
         let accept_thread = thread::spawn(move || {
             let (mut stream, _) = listener
                 .accept()

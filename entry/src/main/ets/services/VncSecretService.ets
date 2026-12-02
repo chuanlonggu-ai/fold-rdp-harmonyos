@@ -17,7 +17,6 @@ import { vncSecretMetadataPayload } from './VncModelPolicy';
 import {
   decodePlainVncSecret,
   decideVncSecretStorage,
-  encodePlainVncSecret,
   isPlainVncSecretEnvelope,
   vncSecretStorageModeFromPayload,
   VncSecretStorageMode
@@ -92,28 +91,19 @@ export class VncSecretService {
     next.ownerType = ownerType;
     next.secretKind = kind;
     next.payload = vncSecretMetadataPayload(kind, label, storageMode);
-    if (storageMode === 'encrypted_v3') {
-      const resetEpoch: number = this.cloud.getVncResetEpoch();
-      next.resetEpoch = resetEpoch;
+    const resetEpoch: number = this.cloud.getVncResetEpoch();
+    next.resetEpoch = resetEpoch;
+    try {
       next.ciphertext = crypto.encryptVncFieldV3(
-        userId, VNC_CLOUD_TABLE, next.id, 'ciphertext', plaintext,
-        resetEpoch, 1);
-      next.envelopeVersion = VNC_SECRET_ENVELOPE_VERSION;
-      next.cryptoVersion = VNC_CRYPTO_VERSION;
-      next.keyVersion = VNC_KEY_VERSION;
-      next.aadVersion = VNC_AAD_VERSION;
-    } else {
-      next.ciphertext = encodePlainVncSecret(plaintext);
-      if (next.ciphertext === '') {
-        result.code = 'invalid';
-        result.message = 'VNC 凭据长度或编码无效';
-        return result;
-      }
-      next.envelopeVersion = VNC_PLAIN_SECRET_ENVELOPE_VERSION;
-      next.cryptoVersion = 0;
-      next.keyVersion = 0;
-      next.aadVersion = 0;
+        userId, VNC_CLOUD_TABLE, next.id, 'ciphertext', plaintext, resetEpoch, 1);
+    } catch (_) {
+      result.message = '加密凭据失败，请解锁后重试';
+      return result;
     }
+    next.envelopeVersion = VNC_SECRET_ENVELOPE_VERSION;
+    next.cryptoVersion = VNC_CRYPTO_VERSION;
+    next.keyVersion = VNC_KEY_VERSION;
+    next.aadVersion = VNC_AAD_VERSION;
     next.syncVersion = Math.max(0, next.syncVersion) + 1;
     next.createdAt = next.createdAt > 0 ? next.createdAt : now;
     next.updatedAt = now;
@@ -123,8 +113,7 @@ export class VncSecretService {
       result.message = this.cloud.getLastMutationResult().message || 'VNC 凭据保存失败';
       return result;
     }
-    if (storageMode === 'plain_explicit_v1') { this.setPlainConsent(userId, result.recordId, true); }
-    else { this.setPlainConsent(userId, result.recordId, false); }
+    this.setPlainConsent(userId, result.recordId, false);
     result.ok = true;
     result.code = 'none';
     return result;
@@ -142,6 +131,9 @@ export class VncSecretService {
     if (record === null || record.deletedAt > 0 || record.ciphertext === '') { return missing; }
     const storageMode: VncSecretStorageMode | '' = vncSecretStorageModeFromPayload(record.payload);
     if (storageMode === 'plain_explicit_v1') {
+      if (DataCrypto.getInstance().isSetupComplete() && !DataCrypto.getInstance().isReady()) {
+        return { state: 'locked', plaintext: '' };
+      }
       if (!this.hasPlainConsent(userId, id)) {
         return { state: 'consent_required', plaintext: '' };
       }

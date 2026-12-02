@@ -235,6 +235,7 @@ function desktopCodec(value: number): DiagnosticRuntimeCodec {
 function connectionPath(value: string): DiagnosticRuntimePath {
   switch (value.trim().toLowerCase()) {
     case 'direct': return 'direct';
+    case 'tailnet_peer': return 'tailnet_peer';
     case 'relay': return 'relay';
     case 'gateway': return 'gateway';
     case 'proxy': return 'proxy';

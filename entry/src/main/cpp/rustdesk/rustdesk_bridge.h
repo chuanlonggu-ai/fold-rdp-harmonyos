@@ -59,7 +59,7 @@ struct RustDeskDiagnosticsStats {
     int codec = -1;
     int width = 0;
     int height = 0;
-    int connectionPath = 0; // 0=rendezvous/relay, 1=direct
+    int connectionPath = 0; // 0=legacy relay, 1=legacy direct, 2=tailnet peer
     int requestedImageQuality = -1;
     int effectiveImageQuality = -1;
     int sentImageQuality = -1;
@@ -173,7 +173,7 @@ struct RustDeskFfiConfig {
 // field so older ABI entry points and the presence probe stay unchanged.
 struct RustDeskFfiConfigV6 {
     RustDeskFfiConfig legacy;
-    int      connection_strategy; // 0=force relay, 1=direct IP, 2=AUTO
+    int      connection_strategy; // 0=legacy relay, 1=direct IP, 2=AUTO, 3=tailnet peer
     uint32_t nat_traversal_flags;  // product remains zero until device acceptance
     int      nat_probe_serial;
     uint32_t reserved;

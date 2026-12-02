@@ -206,6 +206,7 @@ RDP_TEST_CASE(vnc_transport_happy_eyeballs_winner_is_generation_fenced) {
     config.port = ntohs(address.sin_port);
     config.transport = "direct_tcp";
     config.networkGeneration = captured.generation;
+    config.tls = true;
     config.afterConnectRestoreForTesting = [&fence, captured]() {
         RDP_ASSERT(fence.update(true, captured.generation + 1));
     };

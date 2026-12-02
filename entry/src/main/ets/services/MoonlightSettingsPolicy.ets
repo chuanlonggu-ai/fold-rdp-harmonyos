@@ -294,10 +294,10 @@ export function resolveMoonlightProductSettings(
   };
   const resolved: MoonlightEffectiveSettings = resolveEffectiveMoonlightSettings(
     settings, null, null, null, capabilities);
-  if (resolved.effective.network.streamEncryption === 'required') {
-    addAdjustment(resolved.adjustments, 'network.streamEncryption', 'required', 'auto',
-      'required_encryption_proof_unavailable');
-    resolved.effective.network.streamEncryption = 'auto';
+  if (resolved.effective.network.streamEncryption !== 'required') {
+    addAdjustment(resolved.adjustments, 'network.streamEncryption',
+      resolved.effective.network.streamEncryption, 'required', 'protected_media_required');
+    resolved.effective.network.streamEncryption = 'required';
   }
   if (resolved.effective.video.latencyMode !== 'lowLatency') {
     addAdjustment(resolved.adjustments, 'video.latencyMode',

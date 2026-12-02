@@ -57,6 +57,8 @@ public:
     bool writeAll(const uint8_t* source, size_t size, std::string& error);
     void close();
     bool isOpen() const;
+    uint64_t receivedBytes() const { return received_.load(std::memory_order_relaxed); }
+    uint64_t sentBytes() const { return sent_.load(std::memory_order_relaxed); }
 #if defined(RDP_NATIVE_CALLBACK_TESTING)
     // Takes ownership of one connected stream descriptor so established read
     // and write cancellation can exercise the production I/O loops.
@@ -65,6 +67,7 @@ public:
 #endif
 
 private:
+    std::atomic<uint64_t> received_{0}, sent_{0};
     bool connectTcp(const std::string& host, int port,
                     std::chrono::steady_clock::time_point deadline,
                     const std::shared_ptr<std::atomic_bool>& cancelled,

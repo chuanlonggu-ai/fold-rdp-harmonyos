@@ -35,6 +35,7 @@ mod file_auth;
 mod file_clipboard;
 mod clipboard_publication;
 mod net;
+mod mesh_transport;
 #[cfg(feature = "opus-audio")]
 pub mod opus_ffi;
 pub mod peer_stream;
@@ -385,7 +386,11 @@ fn pipeline_error_classification(
     if error.kind() == io::ErrorKind::Interrupted {
         return ("cancelled", "connection attempt was cancelled");
     }
-    let value = error.to_string().to_lowercase();
+    let error_text = error.to_string();
+    if error_text == mesh_transport::denied().to_string() || base_code == "tailnet_peer_required" {
+        return ("tailnet_peer_required", "connect BackToPC and use the authorized peer Tailscale address");
+    }
+    let value = error_text.to_lowercase();
     if value.contains("please login")
         || value.contains("not logged in")
         || value.contains("login session has expired")
@@ -495,7 +500,7 @@ fn pipeline_error_message(
     let (stage, base_code) = match state {
         connector::ConnState::RendezvousConnecting => ("rendezvous", "rendezvous_failed"),
         connector::ConnState::RequestingRelay
-            if strategy == connector::RustDeskConnectionStrategy::Auto =>
+            if matches!(strategy, connector::RustDeskConnectionStrategy::Auto | connector::RustDeskConnectionStrategy::TailnetPeer) =>
         {
             ("peer_route", "peer_route_failed")
         }
@@ -509,6 +514,11 @@ fn pipeline_error_message(
             if strategy == connector::RustDeskConnectionStrategy::Auto =>
         {
             ("peer_route", "peer_route_failed")
+        }
+        connector::ConnState::ConnectingToPeer
+            if strategy == connector::RustDeskConnectionStrategy::TailnetPeer =>
+        {
+            ("peer_channel", "tailnet_peer_required")
         }
         connector::ConnState::ConnectingToPeer => ("relay", "relay_endpoint_failed"),
         connector::ConnState::KeyExchanging => ("peer_channel", "peer_channel_failed"),
@@ -635,7 +645,7 @@ pub struct RustDeskConfig {
 #[repr(C)]
 pub struct RustDeskConfigV6 {
     pub legacy: RustDeskConfig,
-    /// 0=force relay, 1=direct IP, 2=AUTO NAT traversal.
+    /// 0=legacy relay, 1=direct IP, 2=AUTO, 3=ID lookup with an authenticated tailnet peer.
     pub connection_strategy: c_int,
     /// See connector::RUSTDESK_NAT_FLAG_*; unknown bits fail closed.
     pub nat_traversal_flags: u32,
@@ -656,6 +666,7 @@ pub const RUSTDESK_TRANSPORT_CAPABILITIES_ABI_V1: u32 = 1;
 pub const RUSTDESK_CONNECTION_STRATEGY_FORCE_RELAY: u32 = 1 << 0;
 pub const RUSTDESK_CONNECTION_STRATEGY_DIRECT_IP: u32 = 1 << 1;
 pub const RUSTDESK_CONNECTION_STRATEGY_AUTO: u32 = 1 << 2;
+pub const RUSTDESK_CONNECTION_STRATEGY_TAILNET_PEER: u32 = 1 << 3;
 pub const RUSTDESK_PEER_CANDIDATE_TRANSPORT_TCP: u32 = 1 << 0;
 pub const RUSTDESK_PEER_CANDIDATE_TRANSPORT_UDP_KCP: u32 = 1 << 1;
 
@@ -678,7 +689,7 @@ const fn release_transport_capabilities_v1() -> RustDeskTransportCapabilitiesV1 
     RustDeskTransportCapabilitiesV1 {
         abi_version: RUSTDESK_TRANSPORT_CAPABILITIES_ABI_V1,
         struct_size: std::mem::size_of::<RustDeskTransportCapabilitiesV1>() as u32,
-        connection_strategy_mask: RUSTDESK_CONNECTION_STRATEGY_FORCE_RELAY
+        connection_strategy_mask: RUSTDESK_CONNECTION_STRATEGY_TAILNET_PEER
             | RUSTDESK_CONNECTION_STRATEGY_DIRECT_IP,
         peer_candidate_transport_mask: RUSTDESK_PEER_CANDIDATE_TRANSPORT_TCP,
         nat_traversal_flags: 0,
@@ -692,6 +703,14 @@ struct RustDeskConnectOptions {
     nat_config: connector::RustDeskNatTraversalConfig,
 }
 
+fn strategy_error_code(strategy: connector::RustDeskConnectionStrategy) -> &'static str {
+    if strategy == connector::RustDeskConnectionStrategy::ForceRelay {
+        "relay_peer_unverified"
+    } else {
+        "auto_unavailable"
+    }
+}
+
 fn validate_release_connection_strategy(
     strategy: connector::RustDeskConnectionStrategy,
 ) -> io::Result<()> {
@@ -701,11 +720,16 @@ fn validate_release_connection_strategy(
         }
         connector::RustDeskConnectionStrategy::DirectIp => RUSTDESK_CONNECTION_STRATEGY_DIRECT_IP,
         connector::RustDeskConnectionStrategy::Auto => RUSTDESK_CONNECTION_STRATEGY_AUTO,
+        connector::RustDeskConnectionStrategy::TailnetPeer => RUSTDESK_CONNECTION_STRATEGY_TAILNET_PEER,
     };
     if release_transport_capabilities_v1().connection_strategy_mask & strategy_bit == 0 {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "RustDesk connection strategy remains release-gated",
+            if strategy == connector::RustDeskConnectionStrategy::ForceRelay {
+                "hbbr cannot authenticate the final desktop; connect using the peer Tailscale address"
+            } else {
+                "RustDesk automatic connection strategy remains release-gated"
+            },
         ));
     }
     Ok(())
@@ -949,7 +973,7 @@ pub struct RustDeskStreamStats {
     pub actual_codec: i32,
     pub width: i32,
     pub height: i32,
-    pub connection_path: i32, // 0=rendezvous/relay, 1=direct
+    pub connection_path: i32, // 0=legacy relay, 1=legacy direct, 2=tailnet peer (underlay may use DERP)
 }
 
 impl Default for RustDeskStreamStats {
@@ -2324,7 +2348,7 @@ fn rustdesk_connect_impl(
         connection_strategy: if config.direct_connection {
             connector::RustDeskConnectionStrategy::DirectIp
         } else {
-            connector::RustDeskConnectionStrategy::ForceRelay
+            connector::RustDeskConnectionStrategy::TailnetPeer
         },
         nat_config: connector::RustDeskNatTraversalConfig::default(),
     });
@@ -2376,7 +2400,7 @@ fn rustdesk_connect_impl(
     if let Err(error) = validate_release_connection_strategy(connect_options.connection_strategy) {
         set_last_error(structured_error(
             "config",
-            "auto_unavailable",
+            strategy_error_code(connect_options.connection_strategy),
             error.to_string(),
             connection_id,
         ));
@@ -2573,7 +2597,7 @@ fn rustdesk_connect_impl(
                 state: 2,
                 width: remote_width,
                 height: remote_height,
-                connection_path: if config.direct_connection { 1 } else { 0 },
+                connection_path: 2, // Both released strategies use an authenticated tailnet peer stream.
                 ..RustDeskStreamStats::default()
             }));
             let quality_state = Arc::new(Mutex::new(RustDeskQualityState {
@@ -2931,7 +2955,7 @@ pub extern "C" fn rustdesk_connect_v6(
     if let Err(error) = validate_release_connection_strategy(connection_strategy) {
         set_last_error(structured_error(
             "config",
-            "auto_unavailable",
+            strategy_error_code(connection_strategy),
             error.to_string(),
             config.legacy.connection_id,
         ));
@@ -2996,7 +3020,7 @@ pub extern "C" fn rustdesk_connect_v7(
     if let Err(error) = validate_release_connection_strategy(connection_strategy) {
         set_last_error(structured_error(
             "config",
-            "auto_unavailable",
+            strategy_error_code(connection_strategy),
             error.to_string(),
             config.legacy.legacy.connection_id,
         ));
@@ -3282,17 +3306,18 @@ pub extern "C" fn rustdesk_probe_presence_with_deadline(
         } else {
             let shared_access_key = config.key_mode == 2;
             let rendezvous_secure =
-                !shared_access_key && !server_key.trim().is_empty() && !api_token.trim().is_empty();
+                !shared_access_key && !api_token.is_empty();
             let mut rendezvous = RendezvousClient::new_with_connect_epoch(epoch);
             presence_probe_remaining(deadline)
                 .map_err(|error| (PresenceProbeStage::RendezvousConnect, error))
                 .and_then(|remaining| {
                     rendezvous
-                        .connect_with_timeout(
+                        .connect_for_route(
                             &host,
                             port,
                             &server_key,
                             rendezvous_secure,
+                            true, // device IDs also require a protected control hop
                             remaining.min(PRESENCE_PROBE_CONNECT_TIMEOUT),
                         )
                         .map_err(|error| (PresenceProbeStage::RendezvousConnect, error))
@@ -5244,12 +5269,16 @@ mod tests {
         assert_eq!(capabilities.struct_size, 32);
         assert_eq!(
             capabilities.connection_strategy_mask,
-            RUSTDESK_CONNECTION_STRATEGY_FORCE_RELAY | RUSTDESK_CONNECTION_STRATEGY_DIRECT_IP
+            RUSTDESK_CONNECTION_STRATEGY_TAILNET_PEER | RUSTDESK_CONNECTION_STRATEGY_DIRECT_IP
         );
         assert_eq!(
             capabilities.connection_strategy_mask & RUSTDESK_CONNECTION_STRATEGY_AUTO,
             0
         );
+        assert_eq!(connector::RustDeskConnectionStrategy::from_raw(3).unwrap(), connector::RustDeskConnectionStrategy::TailnetPeer);
+        assert_eq!(RUSTDESK_CONNECTION_STRATEGY_TAILNET_PEER, 1 << 3);
+        assert!(validate_release_connection_strategy(connector::RustDeskConnectionStrategy::TailnetPeer).is_ok());
+        assert!(validate_release_connection_strategy(connector::RustDeskConnectionStrategy::ForceRelay).is_err());
         assert_eq!(
             capabilities.peer_candidate_transport_mask,
             RUSTDESK_PEER_CANDIDATE_TRANSPORT_TCP
@@ -5282,6 +5311,7 @@ mod tests {
             .local_addr()
             .expect("rendezvous fixture address")
             .port();
+        crate::mesh_transport::authorize_mock_peer(server_port);
         let server_thread = thread::spawn(move || {
             let (mut stream, _) = server.accept().expect("accept presence probe");
             let _request = wire::read_frame(&mut stream).expect("read presence route request");

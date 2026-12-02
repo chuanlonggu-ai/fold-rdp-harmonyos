@@ -242,13 +242,13 @@ export struct VncSettingsSheet {
           ? 'VNC 密码和网关令牌会以绑定上下文的 AES-GCM 密文进入 vncrecordv2。'
           : crypto.isSetupComplete()
             ? '应用加密已锁定。现有 AES-GCM 密文会保留；新凭据可关闭“记住密码”后临时使用。'
-            : '应用加密未启用。明确选择记住密码的 VNC 凭据可能以未加密形式进入 vncrecordv2，请确认风险。';
+            : '应用加密未启用。请先设置主密码再保存 VNC 凭据。';
       }
       if (needsTrustConfirmation) {
         message += (message === '' ? '' : '\n') + 'trust 指纹只同步记录，不会自动信任新设备。';
       }
       if (needsPlaintextConfirmation) {
-        message += (message === '' ? '' : '\n') + '允许明文连接可能暴露密码和屏幕内容，请确认当前网络可信。';
+        message += (message === '' ? '' : '\n') + '关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。';
       }
       promptAction.showDialog({
         title: '确认 VNC 安全设置',
@@ -712,25 +712,19 @@ export struct VncSettingsSheet {
     Column() {
       Text('连接安全策略').fontSize(12).fontColor(this.pal().text3).margin({ bottom: 7 })
       Row() {
-        this.choice('仅安全', UIUtils.makeBinding<boolean>(
+        this.choice('仅 TLS', UIUtils.makeBinding<boolean>(
           (): boolean => this.securityPolicy === 'secure_only'), (): void => {
           this.securityPolicy = 'secure_only'; this.markDirty();
         })
-        this.choice('可信网络', UIUtils.makeBinding<boolean>(
-          (): boolean => this.securityPolicy === 'trusted_network'), (): void => {
+        this.choice('TLS 或BackToPC', UIUtils.makeBinding<boolean>(
+          (): boolean => this.securityPolicy !== 'secure_only'), (): void => {
           this.securityPolicy = 'trusted_network'; this.markDirty();
-        }, 7)
-        this.choice('允许明文', UIUtils.makeBinding<boolean>(
-          (): boolean => this.securityPolicy === 'allow_plaintext'), (): void => {
-          this.securityPolicy = 'allow_plaintext'; this.markDirty();
         }, 7)
       }.width('100%').margin({ bottom: 12 })
       Text(this.securityPolicy === 'secure_only'
-        ? '仅允许已协商 TLS/安全安全类型；未满足时连接失败。'
-        : (this.securityPolicy === 'trusted_network'
-          ? '允许可信局域网使用明文，但仍建议优先启用 TLS。'
-          : '允许明文只适合受控网络，连接卡片会明确标出风险。'))
-        .fontSize(12).fontColor(this.securityPolicy === 'allow_plaintext' ? this.pal().danger : this.pal().text3)
+        ? '目标主机必须提供 TLS，并通过证书验证。'
+        : '关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。')
+        .fontSize(12).fontColor(this.pal().text3)
         .lineHeight(19).width('100%').margin({ bottom: 12 })
     }.width('100%')
   }

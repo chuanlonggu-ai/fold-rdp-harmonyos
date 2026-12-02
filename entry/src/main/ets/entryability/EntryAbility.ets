@@ -4,6 +4,7 @@
  * HarmonyOS 6 沉浸式窗口 + 主题初始化。
  * 网络权限由系统授予；移动端握姿权限由主机页首屏渲染后异步申请。
  */
+import { FoldMeshDialService } from '../services/FoldMeshDialService';
 import {
   AbilityConstant,
   bundleManager,
@@ -140,6 +141,7 @@ export default class EntryAbility extends UIAbility {
   // process-wide asynchronous teardown that can retire a successor session.
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    FoldMeshDialService.install();
     // Crashes/freezes of earlier runs arrive at start-up; keep their kind and time for diagnostics.
     AppFaultHistoryService.init(this.context);
     try {

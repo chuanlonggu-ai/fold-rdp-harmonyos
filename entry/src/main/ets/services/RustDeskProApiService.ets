@@ -1,4 +1,5 @@
 import { http } from '@kit.NetworkKit';
+import rdpnapi from 'librdpnapi.so';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { RustDeskProAccountState, RustDeskProAddressBook } from '../model/RustDeskProModels';
 import { CURRENT_RELEASE_VERSION } from './ReleaseNotesRegistry';
@@ -36,30 +37,9 @@ interface RustDeskProErrorPayload {
   error: string
 }
 
-/**
- * 从服务器拒绝响应中提取可诊断的 error/message 文本（脱敏、截断）。
- * 只保留错误说明，不记录 URL、query、GUID、token、账号或完整响应体。
- */
-function extractServerRejectionReason(raw: string): string {
-  let value = raw.replace(/\s+/g, ' ').trim();
-  try {
-    const obj = JSON.parse(raw) as Record<string, Object>;
-    const keys: string[] = ['error', 'message', 'detail', 'reason', 'msg'];
-    for (let i = 0; i < keys.length; i++) {
-      const v: Object | undefined = obj[keys[i]];
-      if (typeof v === 'string' && (v as string).length > 0) {
-        value = v as string;
-        break;
-      }
-    }
-  } catch (_err) {
-    // 非 JSON：保留纯文本开头。
-  }
-  value = value
-    .replace(/("(?:access_token|token|password|secret|authorization)"\s*:\s*")[^"]+(")/gi, '$1<redacted>$2')
-    .replace(/(token|password|secret|authorization)\s*[=:]\s*[\w.\-]+/gi, '$1=<redacted>');
-  if (value.length > 200) { value = value.substring(0, 200) + '…'; }
-  return value;
+interface RustDeskProWireResponse {
+  status: number;
+  body: string;
 }
 
 export class RustDeskProApiService {
@@ -72,108 +52,56 @@ export class RustDeskProApiService {
     return RustDeskProApiService.instance;
   }
 
-  private async request(account: RustDeskProAccountState, path: string, method: http.RequestMethod,
-    body: Object | null): Promise<RustDeskProHttpResponse> {
+  private async exchange(baseUrl: string, path: string, method: http.RequestMethod, token: string,
+    body: string): Promise<RustDeskProWireResponse> {
+    if (baseUrl.startsWith('http://')) {
+      // Only the native worker can send these bytes, after fold_mesh_dial authenticates the peer stream.
+      const response = await rdpnapi.rustDeskProMeshRequest(baseUrl, path, method.toString(), token, body);
+      return { status: response.status, body: response.body };
+    }
     const client: http.HttpRequest = http.createHttp();
     try {
-      const url = normalizeRustDeskProServerUrl(account.serverUrl) + path;
       const headers: Record<string, string> = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
-      if (account.accessToken.length > 0) { headers['Authorization'] = 'Bearer ' + account.accessToken; }
+      if (token !== '') { headers['Authorization'] = 'Bearer ' + token; }
+      if (body === '' && method === http.RequestMethod.POST) { headers['Content-Length'] = '0'; }
       const options: http.HttpRequestOptions = {
-        method,
-        header: headers,
-        expectDataType: http.HttpDataType.STRING,
-        usingCache: false,
-        connectTimeout: HTTP_TIMEOUT_MS,
-        readTimeout: HTTP_TIMEOUT_MS
+        method, header: headers, expectDataType: http.HttpDataType.STRING, usingCache: false,
+        maxRedirects: 0, maxLimit: 4 * 1024 * 1024, connectTimeout: HTTP_TIMEOUT_MS, readTimeout: HTTP_TIMEOUT_MS
       };
-      if (body !== null) {
-        options.extraData = JSON.stringify(body);
-      } else {
-        // Match the official RustDesk client for empty POST requests.
-        headers['Content-Length'] = '0';
-      }
-      const endpointId: string =
-        rustDeskRelayIdFingerprint(
-          normalizeRustDeskProServerUrl(
-            account.serverUrl));
-      const routeId: string = rustDeskProApiRouteId(path);
-      hilog.info(LOG_DOMAIN, LOG_TAG,
-        'request method=' + method.toString() +
-        ' route=' + routeId + ' endpointId=' +
-        endpointId + ' token=' +
-        (account.accessToken.length > 0
-          ? 'present' : 'absent'));
-      let response: http.HttpResponse;
-      try {
-        response = await client.request(url, options);
-      } catch (_err) {
-        throw new RustDeskProApiError(
-          'network_error',
-          'Pro API 网络请求失败（请求 ' + routeId +
-          '，端点编号 ' + endpointId + '）');
-      }
-      const rawResult: Object = response.result as Object;
-      let responseBytes: number = 0;
-      if (typeof rawResult === 'string') {
-        responseBytes = (rawResult as string).length;
-      } else {
-        try {
-          const serialized: string =
-            JSON.stringify(rawResult);
-          responseBytes = serialized.length;
-        } catch (_err) {
-          responseBytes = 0;
-        }
-      }
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'response status=' + response.responseCode.toString() +
-        ' resultType=' + response.resultType.toString() +
-        ' bytes=' + responseBytes.toString() +
-        ' route=' + routeId +
-        ' endpointId=' + endpointId);
-      if (response.responseCode >= 400 &&
-        typeof rawResult === 'string' &&
-        (rawResult as string).length > 0) {
-        hilog.warn(LOG_DOMAIN, LOG_TAG,
-          'server rejected route=' + routeId +
-          ' status=' + response.responseCode.toString() +
-          ' reason=' + extractServerRejectionReason(rawResult as string));
-      }
-      let payload: Object = JSON.parse('{}') as Object;
-      if (typeof response.result === 'string' && (response.result as string).length > 0) {
-        try { payload = JSON.parse(response.result as string) as Object; } catch (_err) {
-          // Some compatible servers return a plain-text body for 404/405. Keep
-          // the status so the caller can select a legacy endpoint or report the
-          // actual HTTP failure; successful responses must remain strict JSON.
-          if (response.responseCode >= 200 && response.responseCode < 300) {
-            throw new RustDeskProApiError('invalid_response',
-              'Pro 服务器返回了无效 JSON（HTTP ' +
-              response.responseCode.toString() + '，请求 ' +
-              routeId + '）',
-              response.responseCode as number);
-          }
-          const errorPayload: RustDeskProErrorPayload = {
-            error: 'remote_rejected'
-          };
-          payload = errorPayload as Object;
-        }
-      } else if (response.result && typeof response.result === 'object') {
-        payload = response.result as Object;
-      }
-      if (response.responseCode < 200 ||
-        response.responseCode >= 300) {
-        const reason: string =
-          typeof rawResult === 'string' && (rawResult as string).length > 0
-            ? extractServerRejectionReason(rawResult as string)
-            : 'remote_rejected';
-        const errorPayload: RustDeskProErrorPayload = {
-          error: reason
-        };
-        payload = errorPayload as Object;
-      }
-      return { status: response.responseCode as number, payload };
-    } finally {
-      client.destroy();
+      if (body !== '') { options.extraData = body; }
+      const result = await client.request(baseUrl + path, options);
+      return { status: result.responseCode as number, body: result.result as string };
+    } finally { client.destroy(); }
+  }
+
+  private async request(account: RustDeskProAccountState, path: string, method: http.RequestMethod,
+    body: Object | null): Promise<RustDeskProHttpResponse> {
+    const baseUrl: string = normalizeRustDeskProServerUrl(account.serverUrl);
+    const routeId: string = rustDeskProApiRouteId(path);
+    if (routeId === 'unknown' || /[^\x21-\x7e]/.test(account.accessToken)) {
+      throw new RustDeskProApiError('invalid_request', 'Pro 请求参数无效');
+    }
+    const endpointId: string = rustDeskRelayIdFingerprint(baseUrl);
+    let response: RustDeskProWireResponse;
+    try {
+      response = await this.exchange(baseUrl, path, method, account.accessToken, body === null ? '' : JSON.stringify(body));
+    } catch (_error) {
+      const message: string = baseUrl.startsWith('http://') ?
+        '无法通过已验证的组网对端完成请求，请检查组网连接或使用 HTTPS 服务地址' : 'Pro HTTPS 网络请求失败';
+      throw new RustDeskProApiError('network_error', message + '（请求 ' + routeId + '，端点编号 ' + endpointId + '）');
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'response status=' + response.status.toString() +
+      ' route=' + routeId + ' endpointId=' + endpointId);
+    if (response.status < 200 || response.status >= 300) {
+      // A remote error can echo credentials in arbitrary prose. Display the known route and status instead.
+      const rejected: RustDeskProErrorPayload = { error: 'remote_rejected' };
+      return { status: response.status, payload: rejected as Object };
+    }
+    try {
+      return { status: response.status, payload: JSON.parse(response.body || '{}') as Object };
+    } catch (_error) {
+      throw new RustDeskProApiError('invalid_response',
+        'Pro 服务器返回了无效 JSON（HTTP ' + response.status.toString() + '，请求 ' + routeId + '）', response.status);
     }
   }
 

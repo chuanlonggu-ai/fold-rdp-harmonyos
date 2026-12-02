@@ -1,5 +1,5 @@
 /**
- * ssh_key_tool.cpp — SSH 标准密钥工具实现 (基于 OpenSSL 3.4.1 EVP_PKEY)
+ * ssh_key_tool.cpp — SSH 标准密钥工具实现 (基于 OpenSSL 3 EVP_PKEY)
  *
  * 全部使用项目已静态链接的 OpenSSL, 零新增依赖.
  * Ed25519 密钥生成, RSA 4096 密钥生成, PEM 序列化, authorized_keys 公钥行,

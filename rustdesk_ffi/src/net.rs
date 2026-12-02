@@ -241,6 +241,11 @@ pub(crate) fn canonicalize_tcp_host(host: &str, stage: &str) -> io::Result<Strin
     canonicalize_host(host, stage, host)
 }
 
+pub(crate) fn mesh_relay_endpoint(endpoint: &str, default_port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let peer = parse_endpoint(endpoint, default_port, "relay")?;
+    crate::mesh_transport::dial(&peer.host, peer.port, timeout)
+}
+
 fn parse_endpoint(endpoint: &str, default_port: u16, stage: &str) -> io::Result<ParsedEndpoint> {
     validate_endpoint_text(endpoint, stage, "endpoint")?;
 

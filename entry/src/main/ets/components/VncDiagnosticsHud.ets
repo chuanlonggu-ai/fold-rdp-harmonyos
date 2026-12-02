@@ -1,5 +1,7 @@
 import { RustDeskDiagnosticsSnapshot } from '../types/rdpnapi';
 
+import { SessionTrafficView, formatTrafficBytes } from '../services/SessionTrafficSampler';
+
 const VNC_EMPTY_DIAGNOSTICS: RustDeskDiagnosticsSnapshot = {
   supported: false,
   sessionActive: false,
@@ -92,6 +94,11 @@ function formatBytes(bytes: number): string {
 
 @Component
 export struct VncDiagnosticsHud {
+  @Prop traffic: SessionTrafficView = new SessionTrafficView();
+  @Prop quality: string = 'balanced';
+  onQuality: (fast: boolean) => void = (_fast: boolean): void => {};
+  @Prop screenWidth: number = 0;
+  @Prop screenHeight: number = 0;
   @Prop diagnostics: RustDeskDiagnosticsSnapshot = VNC_EMPTY_DIAGNOSTICS;
   @Prop geometryEpoch: number = 0;
   @Prop surfaceWidth: number = 0;
@@ -249,6 +256,14 @@ export struct VncDiagnosticsHud {
         )
       )
 
+      Row({space:8}) {
+        Button('文字清晰').height(32).fontSize(13).backgroundColor(this.quality === 'quality' ? this.accentColor : '#415167')
+          .onClick((): void => this.onQuality(false))
+        Button('操作流畅').height(32).fontSize(13).backgroundColor(this.quality === 'speed' ? this.accentColor : '#415167')
+          .onClick((): void => this.onQuality(true))
+      }
+      this.metric({label:'网络接收 / 发送', value:this.traffic.rateAvailable ?
+        formatTrafficBytes(this.traffic.receivedPerSecond) + '/s · ' + formatTrafficBytes(this.traffic.sentPerSecond) + '/s' : '等待采样'})
       this.metric({ label: '状态', value: this.presentationState() })
       this.metric({
         label: '接收 / 送显',
@@ -256,9 +271,9 @@ export struct VncDiagnosticsHud {
           ' / ' + formatRate(this.diagnostics.displayFps, this.diagnostics.presentedRateAvailable) + ' FPS'
       })
       this.metric({
-        label: '帧缓冲',
-        value: (this.diagnostics.width > 0 ? this.diagnostics.width.toString() : '—') + ' × ' +
-          (this.diagnostics.height > 0 ? this.diagnostics.height.toString() : '—')
+        label: '当前屏幕',
+        value: (this.screenWidth > 0 ? this.screenWidth.toString() : '—') + ' × ' +
+          (this.screenHeight > 0 ? this.screenHeight.toString() : '—')
       })
       this.metric({ label: '连接路径', value: this.connectionPath() })
       this.metric({

@@ -37,18 +37,25 @@ getNode(__filename).afterNodeEvaluate((node) => {
 
   const moduleJson = hapContext.getModuleJsonOpt();
   // The Fold S distribution profile grants clipboard access on PC/2in1.
-  if (process.env.RD_FOLD_PC_ONLY === '1') {
+  const phoneOnly = process.env.RD_FOLD_PHONE_ONLY === '1';
+  if (phoneOnly && process.env.RD_FOLD_PC_ONLY === '1') {
+    throw new Error('Choose one invitation-test device type');
+  }
+  if (phoneOnly) {
+    moduleJson.module.deviceTypes = ['phone'];
+  } else if (process.env.RD_FOLD_PC_ONLY === '1') {
     moduleJson.module.deviceTypes = ['2in1'];
   }
   const permissions: PermissionLike[] = (moduleJson.module.requestPermissions ?? []) as PermissionLike[];
   const kept: PermissionLike[] = permissions.filter((permission: PermissionLike): boolean =>
-    permission.name !== signingAcl.INTERCEPT_INPUT_EVENT);
-  if (declare) {
+    permission.name !== signingAcl.INTERCEPT_INPUT_EVENT &&
+    !(phoneOnly && ['ohos.permission.READ_PASTEBOARD', 'ohos.permission.FILE_ACCESS_PERSIST'].includes(permission.name)));
+  if (declare && !phoneOnly) {
     kept.push({ name: signingAcl.INTERCEPT_INPUT_EVENT });
   }
   moduleJson.module.requestPermissions = kept;
   hapContext.setModuleJsonOpt(moduleJson);
-  console.log('[RD] INTERCEPT_INPUT_EVENT ' + (declare ? 'declared' : 'omitted') +
+  console.log('[RD] INTERCEPT_INPUT_EVENT ' + (declare && !phoneOnly ? 'declared' : 'omitted') +
     (override === undefined ? ' (signing profile ACL)' : ' (override)'));
 });
 

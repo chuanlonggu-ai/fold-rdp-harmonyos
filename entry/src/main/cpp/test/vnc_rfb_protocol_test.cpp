@@ -2,6 +2,8 @@
 #include "test_runner.h"
 #include "vnc/vnc_rfb_protocol.h"
 #include "vnc/vnc_transport_policy.h"
+#include "vnc/vnc_texture_frame.h"
+#include "vnc/vnc_monitor_frames.h"
 
 #include <algorithm>
 #include <array>
@@ -207,12 +209,12 @@ RDP_TEST_CASE(vnc_set_encodings_advertises_cursor_and_bounded_zrle_with_raw_fall
     const std::vector<uint8_t> automatic =
         VncRfbProtocol::buildSetEncodings("auto");
     const std::vector<uint8_t> expectedAutomatic = {
-        2, 0, 0, 7,
+        2, 0, 0, 8,
         0, 0, 0, 16,
         0, 0, 0, 1,
         0, 0, 0, 0,
         255, 255, 255, 17,
-        255, 255, 255, 33,
+        255, 255, 255, 33, 255, 255, 254, 204,
         255, 255, 255, 32,
         255, 255, 128, 5,
     };
@@ -222,11 +224,11 @@ RDP_TEST_CASE(vnc_set_encodings_advertises_cursor_and_bounded_zrle_with_raw_fall
     const std::vector<uint8_t> raw =
         VncRfbProtocol::buildSetEncodings("raw");
     const std::vector<uint8_t> expectedRaw = {
-        2, 0, 0, 6,
+        2, 0, 0, 7,
         0, 0, 0, 1,
         0, 0, 0, 0,
         255, 255, 255, 17,
-        255, 255, 255, 33,
+        255, 255, 255, 33, 255, 255, 254, 204,
         255, 255, 255, 32,
         255, 255, 128, 5,
     };
@@ -655,4 +657,124 @@ RDP_TEST_CASE(vnc_ultravnc_target_validation_rejects_empty_control_and_overflow)
     RDP_ASSERT(!VncRfbProtocol::buildRepeaterTargetField("bad\nID", field, error));
     RDP_ASSERT(!VncRfbProtocol::buildRepeaterTargetField(
         std::string(VncRfbProtocol::kUltraVncRepeaterFieldBytes - 2, 'x'), field, error));
+}
+
+RDP_TEST_CASE(vnc_combined_desktop_is_bounded_before_allocation) {
+    RDP_ASSERT(VncDesktop::accepts(8960, 2270));
+    RDP_ASSERT(VncDesktop::accepts(16384, 1536));
+    RDP_ASSERT(!VncDesktop::accepts(16384, 1537));
+    RDP_ASSERT(!VncDesktop::accepts(16385, 1));
+    RDP_ASSERT(!VncDesktop::accepts(0, 2160));
+}
+
+RDP_TEST_CASE(vnc_wide_texture_keeps_edges_and_rebuilds_on_surface_change) {
+    VncTextureFrame texture;
+    VideoFrame frame, upload;
+    frame.width = 8960;
+    frame.height = 5;
+    frame.stride = frame.width * 4;
+    std::vector<uint8_t> pixels(frame.stride * frame.height);
+    frame.data = pixels.data();
+    frame.size = pixels.size();
+    pixels[0] = 11;
+    pixels[pixels.size() - 4] = 22;
+    RDP_ASSERT(texture.prepare(frame, 1, upload));
+    RDP_ASSERT_EQ(upload.width, 4480);
+    RDP_ASSERT_EQ(upload.height, 3);
+    RDP_ASSERT_EQ(upload.data[0], 11);
+    RDP_ASSERT_EQ(upload.data[upload.size - 4], 22);
+    frame.dirtyX = frame.width - 1;
+    frame.dirtyY = frame.height - 1;
+    frame.dirtyWidth = frame.dirtyHeight = 1;
+    pixels[pixels.size() - 4] = 33;
+    RDP_ASSERT(texture.prepare(frame, 1, upload));
+    RDP_ASSERT_EQ(upload.dirtyX, 4479);
+    RDP_ASSERT_EQ(upload.dirtyY, 2);
+    RDP_ASSERT_EQ(upload.data[upload.size - 4], 33);
+    RDP_ASSERT(texture.prepare(frame, 2, upload));
+    RDP_ASSERT_EQ(upload.dirtyX, -1);
+    frame.width = 1920;
+    RDP_ASSERT(texture.prepare(frame, 2, upload));
+    RDP_ASSERT(upload.data == frame.data);
+}
+
+RDP_TEST_CASE(monitor_frames_preserve_offset_dirty_updates_and_closed_window_isolation) {
+    VncMonitorFrames views;
+    const int left = views.subscribe(6, 5, 0, 0, 2, 4);
+    const int right = views.subscribe(6, 5, 2, 1, 4, 4);
+    RDP_ASSERT(left && right);
+    RDP_ASSERT_EQ(views.subscribe(6, 5, 3, 1, 4, 4), 0);
+    std::vector<uint32_t> pixels(30);
+    for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = static_cast<uint32_t>(i);
+    VideoFrame f{};
+    f.data = reinterpret_cast<uint8_t*>(pixels.data()); f.size = pixels.size()*4;
+    f.width = 6; f.height = 5; f.stride = 24; f.dirtyX = -1;
+    views.publish(f);
+    uint32_t last = 0;
+    views.read(right, 0, [&](const VncMonitorFrames::View& v) {
+        uint32_t first, end;
+        std::memcpy(&first, v.pixels.data(), 4);
+        std::memcpy(&end, v.pixels.data()+v.pixels.size()-4, 4);
+        RDP_ASSERT_EQ(first, 8U); RDP_ASSERT_EQ(end, 29U); last = v.sequence;
+    });
+    RDP_ASSERT(last > 0);
+    pixels[29] = 47; f.dirtyX = 5; f.dirtyY = 4; f.dirtyWidth = 1; f.dirtyHeight = 1;
+    views.publish(f);
+    bool got = false;
+    views.read(right,last,[&](const VncMonitorFrames::View& v) {
+        uint32_t end; std::memcpy(&end,v.pixels.data()+v.pixels.size()-4,4);
+        RDP_ASSERT_EQ(end,47U); got = true;
+    });
+    RDP_ASSERT(got);
+    views.remove(right);
+    RDP_ASSERT(!views.read(right,0,[](const VncMonitorFrames::View&){}));
+    RDP_ASSERT(views.read(left,0,[](const VncMonitorFrames::View&){}));
+}
+
+RDP_TEST_CASE(vnc_selected_screen_requests_pixels_at_its_original_origin) {
+    const auto req = VncRfbProtocol::buildFramebufferUpdateRequest(true, 3840, 2160, 4608, 110);
+    const std::vector<uint8_t> expected{3, 1, 18, 0, 0, 110, 15, 0, 8, 112};
+    RDP_ASSERT(req == expected);
+    const auto encodings = VncRfbProtocol::buildSetEncodings("auto", false);
+    RDP_ASSERT_EQ(encodings[3], 7);
+    for (size_t i = 4; i < encodings.size(); i += 4) {
+        RDP_ASSERT(!(encodings[i] == 0 && encodings[i+1] == 0 && encodings[i+2] == 0 && encodings[i+3] == 1));
+    }
+}
+
+RDP_TEST_CASE(vnc_visible_windows_request_separate_displays_and_pause_when_hidden) {
+    VncMonitorFrames views;
+    VncMonitorRegion left{8448,2270,0,0,2048,1152};
+    VncMonitorRegion right{8448,2270,4608,110,3840,2160};
+    views.setMain(left, true);
+    const int child = views.subscribe(right.dw, right.dh, right.x, right.y, right.w, right.h);
+    auto screens = views.selection().screens;
+    RDP_ASSERT_EQ(screens.size(), 2u);
+    RDP_ASSERT(screens[0] == left && screens[1] == right);
+    views.setMain(right, true);
+    RDP_ASSERT_EQ(views.selection().screens.size(), 1u);
+    views.setMain(left, false);
+    RDP_ASSERT(views.selection().screens.front() == right);
+    views.remove(child);
+    RDP_ASSERT(views.selection().screens.empty());
+    views.setMain(left, true);
+    RDP_ASSERT(views.selection().screens.front() == left);
+}
+
+RDP_TEST_CASE(vnc_native_monitor_uses_full_detail_and_maps_dirty_offsets) {
+    std::vector<uint8_t> pixels(12*4*4, 0);
+    VideoFrame src, dst;
+    src.width=12; src.height=4; src.stride=48; src.size=pixels.size(); src.data=pixels.data();
+    VncMonitorRegion main{12,4,4,1,6,3};
+    VncMainMonitorFrame texture;
+    pixels[(3*12+9)*4]=231;
+    RDP_ASSERT(texture.prepare(src, main, dst));
+    RDP_ASSERT_EQ(dst.stride, 24);
+    RDP_ASSERT_EQ(dst.data[(2*6+5)*4], 231);
+    src.dirtyX=0; src.dirtyY=0; src.dirtyWidth=2; src.dirtyHeight=2;
+    RDP_ASSERT(!texture.prepare(src, main, dst));
+    src.dirtyX=8; src.dirtyY=2;
+    RDP_ASSERT(texture.prepare(src, main, dst));
+    RDP_ASSERT_EQ(dst.dirtyX, 4);
+    RDP_ASSERT_EQ(dst.dirtyY, 1);
 }

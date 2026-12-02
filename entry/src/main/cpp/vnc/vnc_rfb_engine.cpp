@@ -8,6 +8,7 @@
  */
 #include "vnc_rfb_engine.h"
 #include "vnc_des.h"
+#include "vnc_desktop_geometry.h"
 #include "vnc_rfb_protocol.h"
 #include "vnc_transport_policy.h"
 
@@ -54,11 +55,9 @@
 namespace {
 
 constexpr size_t kMaxReasonBytes = 64 * 1024;
-constexpr size_t kMaxDesktopPixels = 16 * 1024 * 1024;
-constexpr size_t kMaxRectanglePixels = 8 * 1024 * 1024;
+constexpr size_t kMaxZrleDecodedBytes = 64 * 1024 * 1024;
 constexpr size_t kMaxZrleCompressedBytes = 64 * 1024 * 1024;
 constexpr size_t kMaxClipboardBytes = 1024 * 1024;
-constexpr int kMaxFramebufferEdge = 8192;
 constexpr int kMaxSecurityTypes = 64;
 constexpr uint32_t kMaxUpdateRectangles = 4096;
 
@@ -221,7 +220,7 @@ VncRfbEngine::VncRfbEngine(const ConnectionConfig& config, VideoFrameCallback fr
       cursorCallback_(std::move(cursorCallback)),
       networkGeneration_(networkGeneration == 0
           ? remotedesk::net::ProcessNetworkGenerationFence().snapshot().generation
-          : networkGeneration) {}
+          : networkGeneration) { requestFps_ = config.vncFrameRateLimit; }
 
 VncRfbEngine::~VncRfbEngine() {
     if (worker_.joinable() && !stopWithin(std::chrono::milliseconds(500))) {
@@ -447,7 +446,7 @@ void VncRfbEngine::run() {
         return;
     }
     if (!vncNativeTransportIsAvailable(config_.vncTransport)) {
-        setState(ConnectionState::ERROR, "VNC transport 尚未通过网关协议契约，Native 入口已拒绝");
+        setState(ConnectionState::ERROR, "E-VNC-MESH-GATEWAY");
         clearSensitiveConfig();
         return;
     }
@@ -702,8 +701,8 @@ bool VncRfbEngine::initializeServer(std::string& error) {
     uint16_t height = 0;
     if (!readU16(width, config_.vncFirstFrameTimeoutMs, error) ||
         !readU16(height, config_.vncFirstFrameTimeoutMs, error)) return false;
-    if (width == 0 || height == 0 || width > kMaxFramebufferEdge || height > kMaxFramebufferEdge) {
-        error = "VNC desktop size is outside the safe limit";
+    if (!VncDesktop::accepts(width, height)) {
+        error = VncDesktop::sizeError(width, height);
         return false;
     }
     std::array<uint8_t, 16> pixelFormat = {0};
@@ -763,7 +762,7 @@ bool VncRfbEngine::sendPixelFormatAndEncodings(std::string& error) {
                 negotiatedMinor_, framebufferWidth_, framebufferHeight_);
 
     const std::vector<uint8_t> encodings =
-        VncRfbProtocol::buildSetEncodings(config_.vncPreferredEncoding);
+        VncRfbProtocol::buildSetEncodings(config_.vncPreferredEncoding, !config_.vncMonitorRegions);
     VNC_DIAG_INFO(
                 "[VNC-DIAG] SetEncodings requested=%{public}s effectivePreference=%{public}s fallback=raw",
                 config_.vncPreferredEncoding.c_str(),
@@ -777,7 +776,7 @@ bool VncRfbEngine::sendFramebufferUpdateRequest(bool incremental, std::string& e
     std::lock_guard<std::mutex> requestLock(framebufferRequestMutex_);
     if (incremental) {
         const uint64_t intervalMs = VncRfbProtocol::framebufferRequestIntervalMs(
-            config_.vncFrameRateLimit);
+            requestFps_.load(std::memory_order_relaxed));
         const uint64_t lastRequestMs = lastFramebufferRequestAtMs_.load(std::memory_order_acquire);
         const uint64_t currentMs = nowMs();
         if (intervalMs > 0 && lastRequestMs > 0 && currentMs < lastRequestMs + intervalMs) {
@@ -789,10 +788,18 @@ bool VncRfbEngine::sendFramebufferUpdateRequest(bool incremental, std::string& e
             }
         }
     }
-    const std::vector<uint8_t> request = VncRfbProtocol::buildFramebufferUpdateRequest(
-        incremental,
-        static_cast<uint16_t>(framebufferWidth_),
-        static_cast<uint16_t>(framebufferHeight_));
+    if (requestRegions_.empty()) return true;
+    if (!incremental) {
+        nextRegion_ = 0;
+        fullRequestsLeft_ = requestRegions_.size();
+    }
+    const auto r = requestRegions_[nextRegion_];
+    nextRegion_ = (nextRegion_ + 1) % requestRegions_.size();
+    if (fullRequestsLeft_ > 0) {
+        incremental = false;
+        --fullRequestsLeft_;
+    }
+    const auto request = VncRfbProtocol::buildFramebufferUpdateRequest(incremental, r.w, r.h, r.x, r.y);
     if (!writeBytes(request.data(), request.size(), error)) return false;
     lastFramebufferRequestAtMs_.store(nowMs(), std::memory_order_release);
     return true;
@@ -804,7 +811,14 @@ bool VncRfbEngine::receiveLoop(std::string& error) {
         uint8_t type = 0;
         // 首帧仍等待 firstFrameTimeoutMs；后续消息等待独立的空闲超时，
         // 避免服务器动画间隙停顿导致客户端长时间阻塞。
-        const int timeout = firstMessage ? config_.vncFirstFrameTimeoutMs : idleTimeoutMs_;
+        int timeout = firstMessage ? config_.vncFirstFrameTimeoutMs : idleTimeoutMs_;
+        {
+            std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+            // A quiet display can hold an incremental request. Give other visible
+            // displays a turn without imposing extra polling on single-screen sessions.
+            if (requestRegions_.size() > 1 && config_.vncTransport == "direct_tcp")
+                timeout = std::min(timeout, 250);
+        }
         if (!readU8(type, timeout, error)) {
             if (isTimeout(error)) {
                 ++diagTimeouts_;
@@ -814,7 +828,18 @@ bool VncRfbEngine::receiveLoop(std::string& error) {
                                 static_cast<unsigned long long>(diagTimeouts_), firstMessage ? 1 : 0);
                 }
                 error.clear();
-                if (!sendFramebufferUpdateRequest(true, error)) return false;
+                bool refresh = false;
+                {
+                    std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+                    if (discoveringRegion_) {
+                        requestRegions_ = {{framebufferWidth_, framebufferHeight_, 0, 0,
+                            framebufferWidth_, framebufferHeight_}};
+                        nextRegion_ = 0;
+                        discoveringRegion_ = false;
+                        refresh = true;
+                    }
+                }
+                if (!sendFramebufferUpdateRequest(!refresh, error)) return false;
                 continue;
             }
             VNC_DIAG_WARN("[VNC-DIAG] server message read failed error=%{public}s", error.c_str());
@@ -939,6 +964,30 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
             frameEncoding = VncRfbProtocol::kZrleEncoding;
         } else if (encoding == VncCursorProtocol::kEncoding) {
             if (!receiveCursorRectangle(x, y, width, height, error)) return rejectUpdate(3, encoding);
+        } else if (encoding == VncRfbProtocol::kExtendedDesktopSizeEncoding) {
+            uint8_t header[4];
+            if (!readBytes(header, sizeof(header), ioTimeoutMs_, error)) return rejectUpdate(3, encoding);
+            std::string layout;
+            bool usable = header[0] >= 1 && header[0] <= 8;
+            for (unsigned i = 0; i < header[0]; ++i) {
+                uint8_t rec[16];
+                if (!readBytes(rec, sizeof(rec), ioTimeoutMs_, error)) return rejectUpdate(3, encoding);
+                auto u16 = [&](int n) { return (rec[n] << 8) | rec[n+1]; };
+                int sx = u16(4), sy = u16(6), sw = u16(8), sh = u16(10);
+                usable = usable && sw > 0 && sh > 0 && sx + sw <= width && sy + sh <= height;
+                if (usable) {
+                    if (!layout.empty()) layout += ";";
+                    layout += std::to_string(sx) + "," + std::to_string(sy) + "," +
+                        std::to_string(sw) + "," + std::to_string(sh);
+                }
+            }
+            if (x == 1 && y != 0) { ++processed; continue; } // Failed SetDesktopSize response.
+            if (width != framebufferWidth_ || height != framebufferHeight_) {
+                if (!resizeFramebuffer(width, height, error)) return rejectUpdate(3, encoding);
+                markDirty(0, 0, width, height, true);
+            }
+            std::lock_guard<std::mutex> lock(layoutMutex_);
+            screenLayout_ = usable ? layout : "";
         } else if (encoding == VncRfbProtocol::kDesktopSizeEncoding) {
             if (!receiveDesktopSize(width, height, error)) return rejectUpdate(3, encoding);
             markDirty(0, 0, framebufferWidth_, framebufferHeight_, true);
@@ -988,24 +1037,29 @@ bool VncRfbEngine::receiveRawRectangle(int x, int y, int width, int height, std:
         return false;
     }
     const size_t bytesPerPixel = serverPixelFormat_.bitsPerPixel / 8;
-    size_t rawBytes = 0;
-    size_t pixels = 0;
-    if (!checkedPixelBytes(width, height, bytesPerPixel, rawBytes) ||
-        !checkedPixelBytes(width, height, 1, pixels) || pixels > kMaxRectanglePixels) {
-        error = "VNC Raw rectangle exceeds the safe limit";
+    // A server may send all monitors as one Raw rectangle. Read complete rows
+    // in bounded strips instead of allocating a second full desktop.
+    std::array<uint8_t, 64 * 1024> raw;
+    size_t rowBytes = 0;
+    if (!checkedPixelBytes(width, 1, bytesPerPixel, rowBytes) || rowBytes > raw.size()) {
+        error = "VNC Raw row size is invalid";
         return false;
     }
-    std::vector<uint8_t> raw(rawBytes);
-    if (!readBytes(raw.data(), raw.size(), ioTimeoutMs_, error)) return false;
-    for (int row = 0; row < height; ++row) {
-        for (int column = 0; column < width; ++column) {
-            const size_t source = (static_cast<size_t>(row) * width + column) * bytesPerPixel;
-            const uint32_t pixel = decodePixel(raw.data() + source);
-            const size_t destination = (static_cast<size_t>(y + row) * framebufferWidth_ + x + column) * 4;
-            framebuffer_[destination] = static_cast<uint8_t>(pixel & 0xFF);
-            framebuffer_[destination + 1] = static_cast<uint8_t>((pixel >> 8) & 0xFF);
-            framebuffer_[destination + 2] = static_cast<uint8_t>((pixel >> 16) & 0xFF);
-            framebuffer_[destination + 3] = 0xFF;
+    const int stripRows = static_cast<int>(raw.size() / rowBytes);
+    for (int top = 0; top < height; top += stripRows) {
+        const int rows = std::min(stripRows, height - top);
+        if (!readBytes(raw.data(), rows * rowBytes, ioTimeoutMs_, error)) return false;
+        for (int row = 0; row < rows; ++row) {
+            const uint8_t* src = raw.data() + row * rowBytes;
+            uint8_t* dst = framebuffer_.data() +
+                (static_cast<size_t>(y + top + row) * framebufferWidth_ + x) * 4;
+            for (int column = 0; column < width; ++column, src += bytesPerPixel, dst += 4) {
+                const uint32_t pixel = decodePixel(src);
+                dst[0] = static_cast<uint8_t>(pixel);
+                dst[1] = static_cast<uint8_t>(pixel >> 8);
+                dst[2] = static_cast<uint8_t>(pixel >> 16);
+                dst[3] = 0xFF;
+            }
         }
     }
     return true;
@@ -1022,22 +1076,13 @@ bool VncRfbEngine::receiveCopyRectangle(int x, int y, int width, int height, std
         error = "VNC CopyRect source is outside the framebuffer";
         return false;
     }
-    size_t copyBytes = 0;
-    if (!checkedPixelBytes(width, height, 4, copyBytes) || copyBytes > kMaxRectanglePixels * 4) {
-        error = "VNC CopyRect exceeds the safe limit";
-        return false;
-    }
-    std::vector<uint8_t> copy(copyBytes);
-    for (int row = 0; row < height; ++row) {
+    // Rows can overlap in either direction within the same framebuffer.
+    const size_t rowBytes = static_cast<size_t>(width) * 4;
+    for (int n = 0; n < height; ++n) {
+        const int row = y > sourceY ? height - 1 - n : n;
         const size_t source = (static_cast<size_t>(sourceY + row) * framebufferWidth_ + sourceX) * 4;
-        std::memcpy(copy.data() + static_cast<size_t>(row) * width * 4,
-                    framebuffer_.data() + source, static_cast<size_t>(width) * 4);
-    }
-    for (int row = 0; row < height; ++row) {
         const size_t destination = (static_cast<size_t>(y + row) * framebufferWidth_ + x) * 4;
-        std::memcpy(framebuffer_.data() + destination,
-                    copy.data() + static_cast<size_t>(row) * width * 4,
-                    static_cast<size_t>(width) * 4);
+        std::memmove(framebuffer_.data() + destination, framebuffer_.data() + source, rowBytes);
     }
     return true;
 }
@@ -1053,11 +1098,6 @@ bool VncRfbEngine::receiveZrleRectangle(int x, int y, int width, int height,
         error = "VNC ZRLE rectangle is outside the framebuffer";
         return false;
     }
-    size_t pixels = 0;
-    if (!checkedPixelBytes(width, height, 1, pixels) || pixels > kMaxRectanglePixels) {
-        error = "VNC ZRLE rectangle exceeds the safe pixel limit";
-        return false;
-    }
     uint32_t compressedLength = 0;
     if (!readU32(compressedLength, ioTimeoutMs_, error)) {
         return false;
@@ -1068,6 +1108,7 @@ bool VncRfbEngine::receiveZrleRectangle(int x, int y, int width, int height,
         error = "VNC ZRLE decompressed bound is invalid";
         return false;
     }
+    maxDecodedBytes = std::min(maxDecodedBytes, kMaxZrleDecodedBytes);
     const size_t rectangleCompressedLimit =
         std::min(kMaxZrleCompressedBytes, maxDecodedBytes + 64U * 1024U);
     if (compressedLength == 0 || compressedLength > rectangleCompressedLimit) {
@@ -1336,10 +1377,9 @@ bool VncRfbEngine::validRectangle(int x, int y, int width, int height) const {
 
 bool VncRfbEngine::resizeFramebuffer(int width, int height, std::string& error) {
     size_t bytes = 0;
-    if (width <= 0 || height <= 0 || width > kMaxFramebufferEdge || height > kMaxFramebufferEdge ||
-        static_cast<size_t>(width) * static_cast<size_t>(height) > kMaxDesktopPixels ||
+    if (!VncDesktop::accepts(width, height) ||
         !checkedPixelBytes(width, height, 4, bytes)) {
-        error = "VNC DesktopSize exceeds the safe limit";
+        error = VncDesktop::sizeError(width, height);
         return false;
     }
     try {
@@ -1348,8 +1388,19 @@ bool VncRfbEngine::resizeFramebuffer(int width, int height, std::string& error) 
         error = "VNC framebuffer allocation failed";
         return false;
     }
-    framebufferWidth_ = width;
-    framebufferHeight_ = height;
+    { std::lock_guard<std::mutex> lock(layoutMutex_); screenLayout_.clear(); }
+    {
+        std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+        framebufferWidth_ = width;
+        framebufferHeight_ = height;
+        // A tiny first update discovers the layout of a wide desktop before
+        // making the first expensive pixel request. Older peers need no extension.
+        discoveringRegion_ = config_.vncMonitorRegions && width > 4096 && monitorCount_.load() < 2;
+        requestRegions_ = {{width, height, 0, 0, discoveringRegion_ ? 1 : width,
+            discoveringRegion_ ? 1 : height}};
+        nextRegion_ = 0;
+        fullRequestsLeft_ = 1;
+    }
     return true;
 }
 
@@ -1498,6 +1549,22 @@ std::string VncRfbEngine::clipboardText() const {
 
 bool VncRfbEngine::clipboardReady() const {
     return clipboardReady_.load(std::memory_order_acquire);
+}
+
+void VncRfbEngine::setMonitorRegions(const VncMonitorSelection& selection, bool refresh) {
+    if (!config_.vncMonitorRegions || state() != ConnectionState::CONNECTED) return;
+    {
+        std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+        if (selection.dw != framebufferWidth_ || selection.dh != framebufferHeight_) return;
+        for (const auto& r : selection.screens)
+            if (!r.matches(selection.dw, selection.dh) || !r.valid()) return;
+        if (requestRegions_ == selection.screens && !discoveringRegion_ && !refresh) return;
+        discoveringRegion_ = false;
+        requestRegions_ = selection.screens;
+        nextRegion_ = 0;
+        fullRequestsLeft_ = requestRegions_.size();
+    }
+    requestFrameRefresh();
 }
 
 void VncRfbEngine::requestFrameRefresh() {

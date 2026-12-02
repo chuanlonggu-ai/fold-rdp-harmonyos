@@ -245,14 +245,20 @@ export class KeyVaultService {
 
   getSshKey(id: string): SshKey | undefined { return this.sshKeys.get(id); }
 
+  /** Noninteractive session and background paths may never unlock a key. */
+  getUnlockedSshKey(id: string): SshKey | undefined {
+    const key = this.sshKeys.get(id);
+    return key !== undefined && !key.locked ? key : undefined;
+  }
+
   addSshKey(key: SshKey): boolean {
     if (!key.id) { key.id = SshKey.generateId(); }
-    key.createdAt = Date.now();
+    if (!Number.isFinite(key.createdAt) || key.createdAt <= 0) { key.createdAt = Date.now(); }
     if (this.ready && !this.cloud.insertSshKey(key)) { return false; }
     this.sshKeys.set(key.id, key);
     this.localSshKeyObservationAt.set(key.id, Date.now());
     this.deletedSshKeyAt.delete(key.id);
-    if (this.ready) { this.cloud.pushTable('sshkeys'); hilog.info(0x0001, 'CloudSync', "SSH密钥已写入: " + key.label); }
+    if (this.ready) { this.cloud.pushTable('sshkeys'); hilog.info(0x0001, 'CloudSync', 'SSH 密钥已写入'); }
     this.emitDataChange();
     return true;
   }
@@ -317,7 +323,7 @@ export class KeyVaultService {
 
   addTotpEntry(entry: TotpEntry): boolean {
     if (!entry.id) { entry.id = TotpEntry.generateId(); }
-    entry.createdAt = Date.now();
+    if (!Number.isFinite(entry.createdAt) || entry.createdAt <= 0) { entry.createdAt = Date.now(); }
     if (this.ready && !this.cloud.insertTotpEntry(entry)) { return false; }
     this.totpEntries.set(entry.id, entry);
     this.localTotpObservationAt.set(entry.id, Date.now());
@@ -334,7 +340,7 @@ export class KeyVaultService {
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       if (!entry.id) { entry.id = TotpEntry.generateId(); }
-      entry.createdAt = Date.now();
+      if (!Number.isFinite(entry.createdAt) || entry.createdAt <= 0) { entry.createdAt = Date.now(); }
       if (this.ready && !this.cloud.insertTotpEntry(entry)) { failedCount++; continue; }
       this.totpEntries.set(entry.id, entry);
       this.localTotpObservationAt.set(entry.id, Date.now());

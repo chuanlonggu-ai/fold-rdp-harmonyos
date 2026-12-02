@@ -34,3 +34,27 @@ RDP_TEST_CASE(rdp_certificate_policy_rejects_incomplete_sha256_fingerprints) {
         "sha256:aabbccdd",
         "sha256:aabbccdd"));
 }
+
+RDP_TEST_CASE(rdp_one_time_certificate_exception_is_bound_to_displayed_pin) {
+    const std::string accepted(64, 'a');
+    const std::string other(64, 'b');
+    for (bool pem : {false, true}) {
+        RDP_ASSERT(!RdpCertificatePolicy::AcceptLive(accepted, other, pem, true,
+            true, true, true, true, true, true));
+        RDP_ASSERT(RdpCertificatePolicy::AcceptLive(accepted, accepted, pem, true,
+            false, false, false, true, true, true));
+    }
+    RDP_ASSERT(!RdpCertificatePolicy::AcceptLive(accepted, accepted, true, true,
+        true, true, false, false, false, false));
+}
+
+RDP_TEST_CASE(rdp_missing_preflight_pin_requires_live_server_pki) {
+    const std::string leaf(64, 'a');
+    RDP_ASSERT(RdpCertificatePolicy::AcceptLive("", leaf, true, true, true,
+        true, true, false, false, false));
+    for (unsigned mask = 0; mask < 31; ++mask) {
+        RDP_ASSERT(!RdpCertificatePolicy::AcceptLive("", leaf, (mask & 1) != 0,
+            (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0, (mask & 16) != 0,
+            true, true, true));
+    }
+}

@@ -234,6 +234,14 @@ function modelForCode(code: string, source: RdpSessionErrorSource): RdpSessionEr
       suggestTlsWithoutNla: true
     };
   }
+  if (source === RdpSessionErrorSource.CONNECT_FAILURE && code === '0x2000D') {
+    return {
+      title: 'RDP 连接在握手期间中断',
+      message: '请确认当前网络可访问主机的 RDP 端口，并检查远端的远程桌面服务，然后重新连接。',
+      code,
+      source
+    };
+  }
   if (source === RdpSessionErrorSource.CONNECT_FAILURE) {
     return {
       title: '你的会话已断开',

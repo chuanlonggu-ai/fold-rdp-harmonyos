@@ -71,7 +71,7 @@ target_include_directories(native_callback_entry_integration PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../libs/freerdp-ohos/${OHOS_ARCH}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../libs/freerdp-ohos/${OHOS_ARCH}/winpr/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../libs/ffmpeg-ohos/${OHOS_ARCH}/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../libs/openssl/install/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../libs/openssl/install/${OHOS_ARCH}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../libs/libssh2/install/include
 )
 target_link_libraries(native_callback_entry_integration PRIVATE rdpnapi)

@@ -8,6 +8,7 @@
     "pages/MoonlightAppCatalogPage",
     "pages/MoonlightSettingsPage",
     "pages/MoonlightStreamPage",
+    "pages/VncMonitorWindow",
     "pages/VncSettingsPage",
     "pages/RemoteDesktop",
     "pages/SshTerminal"

@@ -25,13 +25,13 @@ export function vncGatewayAvailability(transport: string, tls: boolean,
       };
     }
     return {
-      enabled: true,
-      code: '',
-      message: ''
+      enabled: false,
+      code: 'E-VNC-MESH-GATEWAY',
+      message: '此中继无法验证目标桌面。请通过BackToPC直连目标电脑，或直接连接提供 TLS 的 VNC 主机。'
     };
   }
   if (transport === 'websocket_gateway') {
-    const security: string = tls ? '' : '；当前草案只允许 wss 或可信局域网 ws';
+    const security: string = tls ? '' : '；连接需要能够验证最终目标的加密通道';
     const token: string = tokenConfigured ? '' : '；如服务端启用认证，还需配置网关令牌';
     return {
       enabled: false,

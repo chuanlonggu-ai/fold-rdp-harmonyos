@@ -1,3 +1,4 @@
+import { DataCrypto } from '../../services/DataCrypto';
 /** Two-step RDP add flow: endpoint first, then an explicit authentication mode. */
 import { settingsVisualIsModern } from '../../services/SettingsVisualStylePolicy';
 import { accentSecondaryText, appUiOnAccentText } from '../../common/AppUiColorPolicy';
@@ -176,6 +177,10 @@ export struct RdpAddFlow {
       this.errorText = '该主机没有可用于自动更新的稳定证书身份，请选择静态 IP'; return null;
     }
     if (this.authMode === 'password') {
+      if (this.credentialStorageMode === 'saved' && this.credentialId === '' &&
+        this.password.length > 0 && !DataCrypto.getInstance().isReady()) {
+        this.errorText = '请设置并解锁主密码，或选择连接时输入'; return null;
+      }
       if (this.credentialStorageMode === 'saved' && this.credentialId === '' &&
         (this.username.trim() === '' || this.password === '')) {
         this.errorText = '请输入账号和密码，或选择 Windows 凭据'; return null;

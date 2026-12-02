@@ -2,7 +2,7 @@
 """Build pinned, custom-I/O-only libfido2/libcbor for the two OHOS ABIs.
 
 Hvigor consumes the committed archives; it never downloads these dependencies.
-Source extraction and CMake objects live in a disposable build directory.
+Source extraction and CMake objects live in a retained build directory.
 """
 import argparse
 import hashlib
@@ -191,18 +191,18 @@ def build_abi(abi, native, sources, workspace, output, lock):
             raise ValueError('Refusing to replace outputs containing unrelated files')
         if any(digest(destination / name) != checksum for name, checksum in previous['files'].items()):
             raise ValueError('Refusing to replace locally modified dependency outputs')
-    with tempfile.TemporaryDirectory(prefix='.stage-' + abi + '-', dir=output) as directory:
-        staging = Path(directory)
-        incoming, previous = staging / 'incoming', staging / 'previous'
-        shutil.copytree(stage, incoming)
-        if destination.exists():
-            destination.rename(previous)
-        try:
-            incoming.rename(destination)
-        except BaseException:
-            if previous.exists():
-                previous.rename(destination)
-            raise
+    # Keep the previous verified files available for rollback.
+    staging = Path(tempfile.mkdtemp(prefix='.stage-' + abi + '-', dir=output.parent))
+    incoming, previous = staging / 'incoming', staging / 'previous'
+    shutil.copytree(stage, incoming)
+    if destination.exists():
+        destination.rename(previous)
+    try:
+        incoming.rename(destination)
+    except BaseException:
+        if previous.exists():
+            previous.rename(destination)
+        raise
     print(abi + ': libfido2/libcbor custom-I/O archives and byte manifest verified', flush=True)
 
 
@@ -220,21 +220,21 @@ def main():
     args.cache_dir.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
     lock = json.loads(LOCK.read_text())
-    with tempfile.TemporaryDirectory(prefix='remotedesk-fido2-') as directory:
-        workspace = Path(directory)
-        sources = {}
-        for source in lock['sources']:
-            archive = source_archive(source, args.cache_dir)
-            extracted = extract_source(archive, workspace, source['directory'])
-            for patch in source['patches']:
-                path = ROOT / patch['path']
-                if digest(path) != patch['sha256']:
-                    raise ValueError('Dependency patch hash mismatch')
-                subprocess.run(['git', 'apply', '--check', '--whitespace=error-all', str(path)], cwd=extracted, check=True)
-                subprocess.run(['git', 'apply', '--whitespace=error-all', str(path)], cwd=extracted, check=True)
-            sources[source['name']] = extracted
-        for abi in TRIPLES if args.abi == 'all' else [args.abi]:
-            build_abi(abi, native, sources, workspace, output, lock)
+    workspace = Path(tempfile.mkdtemp(prefix='remotedesk-fido2-'))
+    print('Retained dependency build directory:', workspace, flush=True)
+    sources = {}
+    for source in lock['sources']:
+        archive = source_archive(source, args.cache_dir)
+        extracted = extract_source(archive, workspace, source['directory'])
+        for patch in source['patches']:
+            path = ROOT / patch['path']
+            if digest(path) != patch['sha256']:
+                raise ValueError('Dependency patch hash mismatch')
+            subprocess.run(['git', 'apply', '--check', '--whitespace=error-all', str(path)], cwd=extracted, check=True)
+            subprocess.run(['git', 'apply', '--whitespace=error-all', str(path)], cwd=extracted, check=True)
+        sources[source['name']] = extracted
+    for abi in TRIPLES if args.abi == 'all' else [args.abi]:
+        build_abi(abi, native, sources, workspace, output, lock)
 
 
 if __name__ == '__main__':

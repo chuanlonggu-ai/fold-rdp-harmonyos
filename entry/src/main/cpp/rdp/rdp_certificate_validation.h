@@ -40,7 +40,7 @@ inline bool isIpLiteral(const std::string& value) {
 
 inline bool hostnameMatches(X509* certificate, const std::string& name) {
     if (certificate == nullptr || name.empty()) {
-        return true;
+        return false;
     }
     if (isIpLiteral(name)) {
         return X509_check_ip_asc(certificate, name.c_str(), 0) == 1;
@@ -122,7 +122,8 @@ inline bool rootTrustedFromPemWithStore(const unsigned char* data, size_t length
     X509_STORE_CTX* storeContext = X509_STORE_CTX_new();
     if (storeContext != nullptr &&
         X509_STORE_CTX_init(storeContext, store, leaf, untrusted) == 1) {
-        trusted = X509_verify_cert(storeContext) == 1;
+        trusted = X509_STORE_CTX_set_purpose(storeContext, X509_PURPOSE_SSL_SERVER) == 1 &&
+                  X509_verify_cert(storeContext) == 1;
     }
     if (storeContext != nullptr) {
         X509_STORE_CTX_free(storeContext);

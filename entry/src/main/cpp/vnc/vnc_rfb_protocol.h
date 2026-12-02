@@ -25,6 +25,7 @@ constexpr int kCopyRectEncoding = 1;
 constexpr int kZrleEncoding = 16;
 constexpr uint8_t kUltraVncMonitorInfoMessage = 252;
 constexpr uint8_t kUltraVncSetMonitorMessage = 254;
+constexpr int kExtendedDesktopSizeEncoding = -308;
 constexpr int kUltraVncMonitorInfoEncoding = -32763;
 constexpr size_t kMaxTextInputCodepoints = 4096;
 // UI-normalized VNC wheel input can emit up to 80 clicks after the device-
@@ -66,7 +67,7 @@ bool securityResultExpected(int negotiatedMinor, uint8_t selectedSecurityType);
  */
 std::vector<uint8_t> buildFramebufferUpdateRequest(bool incremental,
                                                    uint16_t width,
-                                                   uint16_t height);
+                                                   uint16_t height, uint16_t x = 0, uint16_t y = 0);
 
 /**
  * Build a bounded RFB PointerEvent wheel burst. Each logical step is one
@@ -97,7 +98,7 @@ std::vector<uint8_t> buildSetPixelFormat(int colorDepth);
  * for an explicit raw request; Raw remains the mandatory fallback. Cursor,
  * DesktopSize and LastRect are always advertised.
  */
-std::vector<uint8_t> buildSetEncodings(const std::string& preferredEncoding);
+std::vector<uint8_t> buildSetEncodings(const std::string& preferredEncoding, bool allowCopyRect = true);
 
 /** Build UltraVNC's monitor-selection client message (type, monitor, padding). */
 std::vector<uint8_t> buildUltraVncSetMonitor(uint8_t monitor);

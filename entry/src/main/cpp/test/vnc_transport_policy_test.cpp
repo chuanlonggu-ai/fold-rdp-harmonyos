@@ -1,14 +1,15 @@
 /** Native VNC transport allowlist tests. */
 #include "test_runner.h"
+#include "common/fold_mesh_dial.h"
 #include "vnc/vnc_transport.h"
 #include "vnc/vnc_certificate_probe.h"
 #include "vnc/vnc_transport_policy.h"
 
 #include <string>
 
-RDP_TEST_CASE(vnc_native_transport_allows_direct_and_repeater_only) {
+RDP_TEST_CASE(vnc_native_transport_requires_final_peer_authentication) {
     RDP_ASSERT(vncNativeTransportIsAvailable("direct_tcp"));
-    RDP_ASSERT(vncNativeTransportIsAvailable("ultravnc_repeater"));
+    RDP_ASSERT(!vncNativeTransportIsAvailable("ultravnc_repeater"));
     RDP_ASSERT(!vncNativeTransportIsAvailable("websocket_gateway"));
     RDP_ASSERT(!vncNativeTransportIsAvailable("public_relay"));
     RDP_ASSERT(!vncNativeTransportIsAvailable("ssh_tunnel"));
@@ -59,6 +60,20 @@ RDP_TEST_CASE(vnc_websocket_authority_formats_ipv6_and_rfc6874_scope) {
     RDP_ASSERT(vncFormatWebSocketAuthority("vnc.example", 443, authority));
     RDP_ASSERT(authority == "vnc.example:443");
     RDP_ASSERT(!vncFormatWebSocketAuthority("fe80::20%7", 443, authority));
+}
+
+RDP_TEST_CASE(vnc_plain_session_requires_a_provider_even_for_loopback_and_tailnet_addresses) {
+    FoldMesh::SetPublisher({});
+    for (const char* host : {"127.0.0.1", "100.64.0.1", "device.example.ts.net"}) {
+        VncTransportConfig config;
+        config.host = host;
+        config.tls = false;
+        VncTransport transport;
+        std::string error;
+        RDP_ASSERT(!transport.connect(config, error));
+        RDP_ASSERT(!transport.isOpen());
+        RDP_ASSERT(error == "E-VNC-MESH-REQUIRED");
+    }
 }
 
 RDP_TEST_CASE(vnc_transport_rejects_unknown_before_network_access) {

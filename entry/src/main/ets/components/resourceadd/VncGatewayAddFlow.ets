@@ -177,14 +177,7 @@ export struct VncGatewayAddFlow {
       return;
     }
     if (this.accessToken.length > 0 && !crypto.isSetupComplete()) {
-      promptAction.showDialog({
-        title: '确认保存未加密令牌',
-        message: '应用加密未启用。Gateway 令牌将以未加密形式保存到 VNC 数据中；也可以留空，仅保存端点。',
-        buttons: [{ text: '取消', color: this.pal().text2 }, { text: '确认保存', color: this.pal().danger }]
-      }).then((dialog: Object): void => {
-        const values: Record<string, number> = dialog as Record<string, number>;
-        if (values['index'] === 1) { this.onSave(this.values(), this.editingId, this.accessToken, true); }
-      });
+      this.errorText = '请先启用端到端加密再保存网关令牌，或只保存端点';
       return;
     }
     this.onSave(this.values(), this.editingId, this.accessToken, false);

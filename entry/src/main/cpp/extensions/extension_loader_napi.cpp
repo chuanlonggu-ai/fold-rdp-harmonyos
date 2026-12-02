@@ -50,6 +50,8 @@
 #include "vnc/vnc_rfb_engine.h"
 #include "vnc/vnc_rfb_protocol.h"
 #include "vnc/vnc_transport.h"
+#include "vnc/vnc_texture_frame.h"
+#include "vnc/vnc_monitor_frames.h"
 #include "vnc/vnc_transport_policy.h"
 #include <napi/native_api.h>
 #include <hilog/log.h>
@@ -470,6 +472,11 @@ struct SessionContext {
     mutable std::mutex teardownPublicationMutex;
     std::condition_variable teardownPublicationCv;
     bool teardownRequestPublished = false;
+    std::mutex vncTextureMutex;
+    VncTextureFrame vncTexture;
+    bool vncFastTexture = false; // guarded by vncTextureMutex after publication
+    VncMonitorFrames monitorFrames;
+    VncMainMonitorFrame vncMainFrame;
     SessionDiagnosticsCounters diagnostics;
     Render::VideoPerfCounters videoPerf;
     Render::VideoPressureController videoPressure;
@@ -3991,7 +3998,7 @@ napi_value NapiGetSessionTrafficStats(napi_env env, napi_callback_info info) {
     if (session && session->lifecycle.load(std::memory_order_acquire) == SessionContext::Lifecycle::Active) {
         std::shared_ptr<ProtocolAdapter> adapter;
         if (session->protocolName == "rustdesk") adapter = GetRustDeskAdapter(session);
-        else if (session->protocolName == "rdp") {
+        else if (session->protocolName == "rdp" || session->protocolName == "vnc") {
             std::lock_guard<std::mutex> lock(session->adapterMutex);
             adapter = session->adapter;
         }
@@ -4533,7 +4540,8 @@ napi_value NapiGetSessionDiagnostics(napi_env env, napi_callback_info info) {
         counters->lastHeight.load(std::memory_order_acquire) : nativeStats.height);
     SetObjectString(env, result, "connectionPath", vncSession && it != g_sessionRegistry.end() ?
         it->second->vncConnectionPath :
-        (nativeStats.connectionPath == 1 ? "direct" : (nativeStats.supported ? "relay" : "unknown")));
+        (nativeStats.connectionPath == 2 ? "tailnet_peer" :
+         (nativeStats.connectionPath == 1 ? "direct" : (nativeStats.supported ? "relay" : "unknown"))));
     SetObjectString(env, result, "peerPlatform",
         session && session->protocolName == "rustdesk" ? nativeStats.peerPlatform : "unknown");
     SetObjectBool(env, result, "desktopSurfaceCompatibility",
@@ -5321,6 +5329,7 @@ napi_value NapiConnect(napi_env env, napi_callback_info info) {
         getInt("vncAuthTimeoutMs", cfg.vncAuthTimeoutMs);
         getInt("vncFirstFrameTimeoutMs", cfg.vncFirstFrameTimeoutMs);
         getString("vncImageQualityPreset", cfg.vncImageQualityPreset);
+        getBool("vncMonitorRegions", cfg.vncMonitorRegions);
         getString("vncPreferredEncoding", cfg.vncPreferredEncoding);
         getString("vncColorDepth", cfg.vncColorDepth);
         getInt("vncFrameRateLimit", cfg.vncFrameRateLimit);
@@ -5329,11 +5338,11 @@ napi_value NapiConnect(napi_env env, napi_callback_info info) {
     }
 
     if (isRustDesk && cfg.rdConnectionStrategy.empty()) {
-        cfg.rdConnectionStrategy = cfg.rdDirectIp ? "direct_ip" : "force_relay";
+        cfg.rdConnectionStrategy = cfg.rdDirectIp ? "direct_ip" : "tailnet_peer";
     } else if (isRustDesk && cfg.rdConnectionStrategy == "direct_ip") {
         cfg.rdDirectIp = true;
-    } else if (isRustDesk && (cfg.rdConnectionStrategy == "force_relay" ||
-               cfg.rdConnectionStrategy == "auto")) {
+    } else if (isRustDesk && (cfg.rdConnectionStrategy == "tailnet_peer" ||
+               cfg.rdConnectionStrategy == "force_relay" || cfg.rdConnectionStrategy == "auto")) {
         cfg.rdDirectIp = false;
     } else if (isRustDesk) {
         // Preserve an explicit invalid sentinel so native rejects the request
@@ -5543,6 +5552,7 @@ napi_value NapiConnect(napi_env env, napi_callback_info info) {
         session->vncConnectionPath =
             cfg.vncTransport == "ultravnc_repeater" ? "repeater" : "direct";
         session->vncRequestedColorDepth = cfg.vncColorDepth;
+        session->vncFastTexture = cfg.vncImageQualityPreset == "speed";
     }
 
     int sessionId = g_nextSessionId++;
@@ -5812,10 +5822,16 @@ napi_value NapiConnect(napi_env env, napi_callback_info info) {
             // VNC is a raw framebuffer path, but it still counts as active
             // remote video for the background media/PIP registration layer.
             recordRemoteVideoFrame(frame.size, frame.width, frame.height);
-            RendererNapi::SetActiveSourceSize(session->identity(), frame.width, frame.height);
+            session->monitorFrames.publish(frame);
+            std::unique_lock<std::mutex> textureLock(session->vncTextureMutex);
+            const auto region = session->monitorFrames.mainForFrame(frame.width, frame.height);
+            VideoFrame mainFrame;
+            if (!session->vncMainFrame.prepare(frame, region, mainFrame)) return;
+            RendererNapi::SetActiveSourceSize(session->identity(), mainFrame.width, mainFrame.height);
             const RdpPresentationTarget target =
                 RendererNapi::GetActivePresentationTarget(session->identity());
             if (!target.ready()) {
+                session->vncTexture.invalidate();
                 session->diagnostics.presentationRejected.fetch_add(1, std::memory_order_relaxed);
                 OH_LOG_WARN(LOG_APP,
                             "[ExtLoader][VNC-DIAG] raw frame target not ready width=%{public}d height=%{public}d size=%{public}zu generation=%{public}llu rejection=%{public}d",
@@ -5824,17 +5840,24 @@ napi_value NapiConnect(napi_env env, napi_callback_info info) {
                             static_cast<int>(target.rejection));
                 return;
             }
+            VideoFrame upload;
+            if (!session->vncTexture.prepare(mainFrame, target.generation, upload, session->vncFastTexture)) {
+                session->diagnostics.presentationRejected.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
             RdpPresentMetrics present;
-            if (frame.dirtyX >= 0 && frame.dirtyY >= 0 && frame.dirtyWidth > 0 && frame.dirtyHeight > 0) {
+            if (upload.dirtyX >= 0 && upload.dirtyY >= 0 && upload.dirtyWidth > 0 && upload.dirtyHeight > 0) {
                 present = RendererNapi::PresentRawBgraRectActive(
-                    session->identity(), frame.data, frame.size, frame.width, frame.height, frame.stride,
-                    frame.dirtyX, frame.dirtyY, frame.dirtyWidth, frame.dirtyHeight,
+                    session->identity(), upload.data, upload.size, upload.width, upload.height, upload.stride,
+                    upload.dirtyX, upload.dirtyY, upload.dirtyWidth, upload.dirtyHeight,
                     target.generation);
             } else {
                 present = RendererNapi::PresentRawBgraActive(
-                    session->identity(), frame.data, frame.size, frame.width, frame.height, frame.stride,
+                    session->identity(), upload.data, upload.size, upload.width, upload.height, upload.stride,
                     target.generation);
             }
+            if (!present.presented()) session->vncTexture.invalidate();
+            textureLock.unlock();
             if (present.presented()) {
                 session->diagnostics.presentedFrames.fetch_add(1, std::memory_order_relaxed);
                 session->diagnostics.decodeOk.fetch_add(1, std::memory_order_relaxed);
@@ -8552,6 +8575,93 @@ napi_value NapiBeginRustDeskDisplaySwitch(napi_env env, napi_callback_info info)
     return result;
 }
 
+// All monitor windows are scoped to the authenticated session generation.
+static std::shared_ptr<SessionContext> MonitorSession(int id, int generation) {
+    auto it = g_sessionRegistry.find(id);
+    if (it == g_sessionRegistry.end()) return nullptr;
+    auto s = it->second;
+    return IsSessionCallbackActive(s) && s->protocolName == "vnc" &&
+        s->generation.load() == static_cast<uint64_t>(generation) ? s : nullptr;
+}
+
+static napi_value NapiSetVncQualityPreset(napi_env env, napi_callback_info info) {
+    napi_value args[3], result;
+    size_t argc = 3;
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t id = 0, generation = 0;
+    bool fast = false, applied = false;
+    if (argc == 3 && napi_get_value_int32(env, args[0], &id) == napi_ok &&
+        napi_get_value_int32(env, args[1], &generation) == napi_ok &&
+        napi_get_value_bool(env, args[2], &fast) == napi_ok) {
+        if (auto s = MonitorSession(id, generation)) {
+            auto* adapter = dynamic_cast<VncAdapter*>(s->adapter.get());
+            if (adapter && adapter->setRequestFps(fast ? 30 : 20)) {
+                {
+                    std::lock_guard<std::mutex> lock(s->vncTextureMutex);
+                    s->vncFastTexture = fast;
+                    s->vncTexture.invalidate();
+                }
+                adapter->requestFrameRefresh();
+                applied = true;
+            }
+        }
+    }
+    napi_get_boolean(env, applied, &result);
+    return result;
+}
+
+static napi_value NapiVncMonitorView(napi_env env, napi_callback_info info) {
+    napi_value args[9], result;
+    napi_get_null(env, &result);
+    size_t argc = 9;
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t a[9] = {};
+    if (argc < 4) return result;
+    for (size_t i = 0; i < argc; ++i)
+        if (napi_get_value_int32(env, args[i], &a[i]) != napi_ok) return result;
+    auto s = MonitorSession(a[0], a[1]);
+    if (!s) return result;
+    auto* adapter = dynamic_cast<VncAdapter*>(s->adapter.get());
+    if (!adapter) return result;
+    if (argc == 9 && (a[2] == 4 || a[2] == 5)) {
+        VncMonitorRegion region{a[3], a[4], a[5], a[6], a[7], a[8]};
+        if (!region.valid() || s->diagnostics.lastWidth.load() != region.dw ||
+            s->diagnostics.lastHeight.load() != region.dh) return result;
+        const auto previous = s->monitorFrames.mainForFrame(region.dw, region.dh);
+        s->monitorFrames.setMain(region, a[2] == 4);
+        adapter->setMonitorRegions(s->monitorFrames.selection(), a[2] == 4 && !(region == previous));
+        napi_create_object(env, &result);
+    } else if (argc == 9 && a[2] == 0) {
+        if (s->diagnostics.lastWidth.load() != a[3] || s->diagnostics.lastHeight.load() != a[4]) return result;
+        int token = s->monitorFrames.subscribe(a[3], a[4], a[5], a[6], a[7], a[8]);
+        if (token) {
+            napi_create_object(env, &result);
+            SetObjectInt32(env, result, "token", token);
+            adapter->setMonitorRegions(s->monitorFrames.selection(), true);
+        }
+    } else if (argc == 5 && a[2] == 3) {
+        if (s->diagnostics.lastWidth.load() == a[3] && s->diagnostics.lastHeight.load() == a[4]) {
+            napi_create_object(env, &result);
+        }
+    } else if (argc == 4 && a[2] == 2) {
+        s->monitorFrames.remove(a[3]);
+        adapter->setMonitorRegions(s->monitorFrames.selection());
+    } else if (argc == 5 && a[2] == 1) {
+        s->monitorFrames.read(a[3], static_cast<uint32_t>(a[4]), [&](const VncMonitorFrames::View& v) {
+            void* data = nullptr;
+            napi_value buffer;
+            if (napi_create_arraybuffer(env, v.pixels.size(), &data, &buffer) != napi_ok || !data) return;
+            std::memcpy(data, v.pixels.data(), v.pixels.size());
+            napi_create_object(env, &result);
+            SetObjectInt32(env, result, "width", v.outputWidth);
+            SetObjectInt32(env, result, "height", v.outputHeight);
+            SetObjectInt32(env, result, "sequence", static_cast<int32_t>(v.sequence));
+            napi_set_named_property(env, result, "pixels", buffer);
+        });
+    }
+    return result;
+}
+
 /** NAPI: getVncDisplayCapabilities(sessionId): object */
 napi_value NapiGetVncDisplayCapabilities(napi_env env, napi_callback_info info) {
     size_t argc = 1;
@@ -8560,6 +8670,7 @@ napi_value NapiGetVncDisplayCapabilities(napi_env env, napi_callback_info info) 
     int32_t sessionId = 0;
     if (argc > 0) napi_get_value_int32(env, args[0], &sessionId);
 
+    std::string screenLayout;
     int monitorCount = 0;
     int currentMonitor = -1;
     int pendingMonitor = -1;
@@ -8571,6 +8682,7 @@ napi_value NapiGetVncDisplayCapabilities(napi_env env, napi_callback_info info) 
         it == g_sessionRegistry.end() ? nullptr : it->second;
     if (IsSessionCallbackActive(session)) {
         if (auto* vnc = dynamic_cast<VncAdapter*>(session->adapter.get())) {
+            screenLayout = vnc->screenLayout();
             monitorCount = vnc->monitorCount();
             currentMonitor = vnc->currentMonitor();
             pendingMonitor = vnc->pendingMonitor();
@@ -8581,6 +8693,7 @@ napi_value NapiGetVncDisplayCapabilities(napi_env env, napi_callback_info info) 
     }
     napi_value result;
     napi_create_object(env, &result);
+    SetObjectString(env, result, "screenLayout", screenLayout);
     const bool multiDisplaySupported = monitorCount > 1;
     SetObjectBool(env, result, "supported", multiDisplaySupported);
     SetObjectString(env, result, "mode",
@@ -13854,6 +13967,10 @@ napi_value ExtensionLoaderNapi::Init(napi_env env, napi_value exports) {
                          NapiGetRustDeskDisplayCapabilities, nullptr, &fn);
     napi_set_named_property(env, exports, "getRustDeskDisplayCapabilities", fn);
 
+    napi_create_function(env, "setVncQualityPreset", NAPI_AUTO_LENGTH, NapiSetVncQualityPreset, nullptr, &fn);
+    napi_set_named_property(env, exports, "setVncQualityPreset", fn);
+    napi_create_function(env, "vncMonitorView", NAPI_AUTO_LENGTH, NapiVncMonitorView, nullptr, &fn);
+    napi_set_named_property(env, exports, "vncMonitorView", fn);
     napi_create_function(env, "getVncDisplayCapabilities", NAPI_AUTO_LENGTH,
                          NapiGetVncDisplayCapabilities, nullptr, &fn);
     napi_set_named_property(env, exports, "getVncDisplayCapabilities", fn);

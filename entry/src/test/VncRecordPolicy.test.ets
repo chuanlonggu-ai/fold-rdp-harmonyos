@@ -184,13 +184,13 @@ export default function vncRecordPolicyTest(): void {
       expect(vncRecordIsValid(gatewayTrust)).assertFalse();
     });
 
-    it('rejects_trust_rows_without_store_or_endpoint_binding', 0, (): void => {
+    it('rejects_v2_trust_rows_without_store_or_endpoint_binding', 0, (): void => {
       const trust = validHostRecord();
       trust.recordType = 'trust';
       trust.ownerId = 'gateway-1';
       trust.ownerType = 'gateway';
       trust.payload = '{"confirmed":true,"confirmedAt":3,"fingerprintSha256":"' +
-        'a'.repeat(64) + '","ownerType":"gateway"}';
+        'a'.repeat(64) + '","ownerType":"gateway","payloadVersion":2}';
       trust.payloadHashSha256 = vncPayloadHashSha256(trust.payload);
       expect(vncRecordIsValid(trust)).assertFalse();
     });

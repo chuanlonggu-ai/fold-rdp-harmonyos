@@ -42,6 +42,21 @@ public:
         return !lhs.empty() && lhs == rhs;
     }
 
+    // A one-time exception applies only to the certificate the user saw.
+    // If preflight supplied no pin, the live certificate must pass normal PKI.
+    static bool AcceptLive(const std::string& expected, const std::string& actual,
+                           bool pemAvailable, bool allowLivePki, bool hostMatches,
+                           bool rootTrusted, bool timeValid, bool allowHostMismatch,
+                           bool allowUntrustedRoot, bool allowTimeAnomaly) {
+        if (NormalizeFingerprint(actual).empty()) return false;
+        if (expected.empty()) {
+            return pemAvailable && allowLivePki && hostMatches && rootTrusted && timeValid;
+        }
+        if (!FingerprintMatches(expected, actual) || (!hostMatches && !allowHostMismatch)) return false;
+        return !pemAvailable || ((rootTrusted || allowUntrustedRoot) &&
+                                 (timeValid || allowTimeAnomaly));
+    }
+
     static std::string ToFreeRdpAcceptedFingerprint(const std::string& value) {
         const std::string normalized = NormalizeFingerprint(value);
         return normalized.empty() ? "" : "sha256:" + normalized;

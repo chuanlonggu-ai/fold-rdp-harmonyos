@@ -24,6 +24,7 @@ import {
   BackupCryptoRestoreDecision,
   backupCryptoContractFromRows,
   backupCryptoRowsToMerge,
+  backupKdfParametersSupported,
   decideBackupCryptoRestore
 } from './BackupCryptoContractPolicy';
 import {
@@ -1039,6 +1040,7 @@ function validateFullV3Rows(
     localMoonlight, owner, 'full', true)) {
     return false;
   }
+  if (!backupKdfParametersSupported(normalizedTables['cryptoparams'] || [])) { return false; }
   if (manifest.crypto.sourceCryptoConfigured &&
     (normalizedTables['cryptoparams'] === undefined ||
       normalizedTables['cryptoparams'].length === 0)) {

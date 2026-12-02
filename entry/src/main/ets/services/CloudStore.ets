@@ -154,8 +154,9 @@ import {
 import {
   BackupCryptoContract,
   BackupCryptoRestoreDecision,
-  backupCryptoContract
+  backupCryptoContract, backupKdfParametersSupported, vaultKdfIterations
 } from './BackupCryptoContractPolicy';
+import { portableEnvelopeHasValidFrame, portableHostLockWouldWeaken, preparePortableSecrets, PortableBackupData } from './BackupManifestV3';
 import {
   DataMutationCode,
   DataMutationResult,
@@ -251,12 +252,11 @@ import {
   VNC_LEGACY_KEY_VERSION,
   VNC_LEGACY_SECRET_ENVELOPE_VERSION,
   VNC_SECRET_ENVELOPE_VERSION,
-  VNC_PLAIN_SECRET_ENVELOPE_VERSION,
   vncRecordHasActiveEncryptedCiphertext
 } from './VncRecordPolicy';
 import { VncCloudSyncSelectionStore } from './VncCloudSyncSelectionStore';
 import { VncCloudSyncService } from './VncCloudSyncService';
-import { decodePlainVncSecret, encodePlainVncSecret, vncSecretStorageModeFromPayload } from './VncSecretStoragePolicy';
+import { decodePlainVncSecret, vncSecretStorageModeFromPayload } from './VncSecretStoragePolicy';
 import {
   CloudAccountBinding,
   CLOUD_LIFECYCLE_BLOCKED_REASON,
@@ -702,13 +702,10 @@ interface IndeterminateCloudSyncOperation {
   terminalSucceeded: boolean;
 }
 
-export interface PortableBackupSnapshot {
+export interface PortableBackupSnapshot extends PortableBackupData {
   accountScope: string;
   rdbSchemaVersion: number;
   sourceCryptoConfigured: boolean;
-  tables: Record<string, Array<Record<string, string>>>;
-  extensions: Array<Record<string, string>>;
-  localTables: Record<string, Array<Record<string, string>>>;
 }
 
 interface SelectionReenableBarrierSnapshot {
@@ -4634,6 +4631,14 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
       // The optional Moonlight projection is included in the portable
       // artifact even when its AGC table is unavailable. Restore resolves it
       // into the device-local overlay first; it never publishes implicitly.
+      // A legacy store may also carry unrelated settings (including relay account JSON) in cryptoparams.
+      // Only this account's vault contract is portable.
+      portableTables['cryptoparams'] = (portableTables['cryptoparams'] || []).filter(
+        (row: Record<string, string>): boolean => {
+          const key: string = row['key'];
+          return (CRYPTO_SECRET_PARAM_KEYS.indexOf(key) >= 0 || key === 'crypto_status' || key === VNC_RESET_EPOCH_KEY) &&
+            row['id'] === this.cryptoParamId(key);
+        });
       const snapshot: PortableBackupSnapshot = {
         accountScope: this.currentOwnerScopeId(),
         rdbSchemaVersion: this.store.version,
@@ -4731,6 +4736,28 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
     }
   }
 
+  private portableHostLockBlocksRestore(table: string, source: Record<string, string>): boolean {
+    if (!this.store) { throw new Error('portable restore store unavailable'); }
+    let tables: string[];
+    if (table === VNC_LOCAL_TABLE || table === VNC_CLOUD_TABLE) {
+      tables = [VNC_LOCAL_TABLE, VNC_CLOUD_TABLE];
+    } else if (table === MOONLIGHT_LOCAL_TABLE) {
+      tables = this.moonlightStorageReady ? [MOONLIGHT_LOCAL_TABLE, MOONLIGHT_CLOUD_TABLE] : [MOONLIGHT_LOCAL_TABLE];
+    } else { return false; }
+    for (const name of tables) {
+      const predicates = new relationalStore.RdbPredicates(name);
+      predicates.equalTo('id', source['id']);
+      this.addCurrentOwnerPredicate(predicates);
+      predicates.equalTo('deletedat', 0);
+      const current = this.store.querySync(predicates, ['recordtype', 'payload']);
+      try {
+        if (current.goToFirstRow() && portableHostLockWouldWeaken(current.getString(0), current.getString(1),
+          source['recordtype'], source['payload'])) { return true; }
+      } finally { current.close(); }
+    }
+    return false;
+  }
+
   private mergePortableRows(
     table: string, rows: Array<Record<string, string>>
   ): number {
@@ -4754,6 +4781,7 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
         source['userid'] !== this.currentOwnerScopeId()) {
         throw new Error('portable restore owner mismatch: ' + table);
       }
+      if (this.portableHostLockBlocksRestore(table, source)) { continue; }
       const connectTimeRemoteHost: boolean = table === 'remotehosts' &&
         this.portableRemoteHostMergeUsesConnectTimeCredentials(id, source);
       if (table === MOONLIGHT_LOCAL_TABLE) {
@@ -4876,6 +4904,16 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
         predicates.equalTo('id', id);
         if (this.portableOwnerTable(table)) {
           this.addCurrentOwnerPredicate(predicates);
+        }
+        if (table === 'remotehosts' || table === 'sshkeys' || table === 'totpentries') {
+          const current = this.store.querySync(predicates, ['locked', 'locktype']);
+          try {
+            if (!current.goToFirstRow()) { throw new Error('portable restore row disappeared'); }
+            if (current.getLong(0) !== 0) {
+              bucket['locked'] = 1;
+              bucket['locktype'] = current.getLong(1);
+            }
+          } finally { current.close(); }
         }
         if (!rdbSingleRowAffected(
           this.store.updateSync(bucket, predicates))) {
@@ -5045,6 +5083,53 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
     return changed;
   }
 
+  /** Operates on a disposable export snapshot or private restore plan before any external or RDB write. */
+  protectPortableBackupFields(data: PortableBackupData, exporting: boolean,
+    adopting: boolean = false, withholding: boolean = false): void {
+    const crypto = DataCrypto.getInstance();
+    const ready: boolean = !adopting && this.currentCryptoContract().configured && crypto.isReady();
+    if (exporting && !ready) { throw new Error('portable vault unlock required'); }
+    const scope: string = this.currentOwnerScopeId();
+    const epoch: number = this.readVncResetEpoch();
+    preparePortableSecrets(data, (table: string, id: string, field: string, value: string): string => {
+      if (withholding) { return ''; }
+      if (!ready) {
+        if (portableEnvelopeHasValidFrame(value) && !value.startsWith('2:')) { return value; }
+        throw new Error('portable plaintext requires an unlocked vault');
+      }
+      return crypto.migrateValueToScopedV3(scope, table, id, field, value, epoch);
+    }, (row: Record<string, string>): void => {
+      const record = vncRecordFromCloudRow(row);
+      const mode: string = vncSecretStorageModeFromPayload(record.payload);
+      if (record.recordType !== 'secret' || !mode || withholding) { throw new Error('invalid portable VNC secret'); }
+      if (!ready) {
+        if ((mode === 'encrypted_v3' && record.ciphertext.startsWith('3:') ||
+          mode === 'encrypted_v2' && record.ciphertext.startsWith('2:')) &&
+          portableEnvelopeHasValidFrame(record.ciphertext)) { return; }
+        throw new Error('portable VNC plaintext requires an unlocked vault');
+      }
+      if (mode === 'encrypted_v3') {
+        crypto.decryptVncFieldV3(scope, VNC_CLOUD_TABLE, record.id, 'ciphertext', record.ciphertext, epoch);
+        return;
+      }
+      const plain: string = mode === 'plain_explicit_v1' ?
+        decodePlainVncSecret(record.ciphertext) || '' :
+        crypto.decryptLegacyVncFieldV2('remotedesktop|vnc', VNC_CLOUD_TABLE, record.id, 'ciphertext', record.ciphertext);
+      const metadata = vncPayloadObject(record.payload);
+      if (!plain || metadata === null) { throw new Error('invalid portable VNC credentials'); }
+      metadata['storageMode'] = 'encrypted_v3';
+      row['payload'] = vncCanonicalJson(metadata);
+      row['payloadhashsha256'] = vncPayloadHashSha256(row['payload']);
+      row['ciphertext'] = crypto.encryptVncFieldV3(scope, VNC_CLOUD_TABLE, record.id, 'ciphertext',
+        plain, epoch, Math.max(1, record.schemaVersion));
+      row['resetepoch'] = epoch.toString();
+      row['envelopeversion'] = VNC_SECRET_ENVELOPE_VERSION.toString();
+      row['cryptoversion'] = VNC_CRYPTO_VERSION.toString();
+      row['keyversion'] = VNC_KEY_VERSION.toString();
+      row['aadversion'] = VNC_AAD_VERSION.toString();
+    });
+  }
+
   /** This device's crypto contract (salt and verifier) for restore decisions. */
   private currentCryptoContract(): BackupCryptoContract {
     return backupCryptoContract(
@@ -5073,6 +5158,10 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
   }
 
   /** Decision applied by the last successful portable restore ('' before any). */
+  private lastPortableProtectionFailure: boolean = false;
+
+  portableRestoreProtectionFailed(): boolean { return this.lastPortableProtectionFailure; }
+
   lastPortableRestoreCryptoDecision(): string {
     return this.lastPortableCryptoDecision;
   }
@@ -5086,10 +5175,12 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
   async mergePortableBackup(
     sourcePlan: PortableBackupRestorePlan
   ): Promise<boolean> {
+    this.lastPortableProtectionFailure = false;
     let plan: PortableBackupRestorePlan = sourcePlan;
     const fullBackup: boolean =
       plan.sensitivityMode === 'full';
     if (!this.store ||
+      !backupKdfParametersSupported(plan.tables['cryptoparams'] || []) ||
       plan.restoreMode !== 'merge' ||
       plan.targetAccountScope !== this.currentOwnerScopeId() ||
       (!fullBackup &&
@@ -5110,6 +5201,12 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
           planForTargetCryptoContract(plan, this.currentCryptoContract());
         plan = resolved.plan;
         cryptoDecision = resolved.decision;
+        try {
+          this.protectPortableBackupFields(plan, false, cryptoDecision === 'adopt', cryptoDecision === 'secrets_withheld');
+        } catch (error) {
+          this.lastPortableProtectionFailure = true;
+          throw error as Error;
+        }
         hilog.info(0x0001, 'CloudSync',
           'portable restore crypto decision=' + cryptoDecision);
       }
@@ -10395,7 +10492,7 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
   ): number {
     if (!this.cryptoLifecycleMutationAllowed(lease) || !this.store ||
       !crypto.isReady() || salt === '' || verifier === '' ||
-      kdfVersion < 1 || kdfIterations < 100000 ||
+      kdfVersion < 1 || vaultKdfIterations(kdfIterations.toString()) === 0 ||
       keyVersion < 1 || verifierVersion < 1 ||
       !this.cryptoLeaseIsCurrent(lease) ||
       this.cryptoLifecycleState === null ||
@@ -11021,439 +11118,64 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
     }
   }
 
-  /**
-   * 批量解密敏感业务表；返回 -1 表示任何本地写入失败且本次事务已回滚。
-   * 调用方绝不能在 -1 后删除密码学参数或发布 disabled 信令。
-   */
-  decryptAllData(
-    crypto: DataCrypto,
-    pushChanges: boolean = true,
-    manageTransaction: boolean = true,
-    lease: AccountSessionLease | null = null
-  ): number {
-    const mutationAllowed: boolean = lease === null
-      ? this.localMutationAllowed()
-      : this.cryptoLifecycleMutationAllowed(lease);
-    if (!mutationAllowed || !this.store) { return -1; }
-    let count: number = 0;
-    let hostsChanged: boolean = false;
-    let rdpCredentialsChanged: boolean = false;
-    let relaysChanged: boolean = false;
-    let sshKeysChanged: boolean = false;
-    let totpEntriesChanged: boolean = false;
-    let vncRecordsChanged: boolean = false;
-    try {
-      if (manageTransaction) { this.store.beginTransaction(); }
-      // 1. remotehosts: the canonical password lives in `passward`.
-      const hostPredicates = new relationalStore.RdbPredicates('remotehosts');
-      this.addCurrentOwnerPredicate(hostPredicates);
-      const hostRs = this.store.querySync(hostPredicates);
-      while (hostRs.goToNextRow()) {
-        const id: string = hostRs.getString(hostRs.getColumnIndex('id'));
-        const passwardIndex: number = hostRs.getColumnIndex('passward');
-        const legacyPasswordIndex: number = hostRs.getColumnIndex('password');
-        const canonicalPassword: string = passwardIndex >= 0 ? hostRs.getString(passwardIndex) : '';
-        const legacyPassword: string = legacyPasswordIndex >= 0 ? hostRs.getString(legacyPasswordIndex) : '';
-        const pwd: string = canonicalPassword !== '' ? canonicalPassword : legacyPassword;
-        const sshData: string = hostRs.getString(hostRs.getColumnIndex('sshkeydata'));
-        let changed: boolean = false;
-        const vb: relationalStore.ValuesBucket = {};
-        if (crypto.isEncrypted(pwd)) {
-          vb['passward'] = crypto.decryptScopedOrLegacy(
-            this.currentOwnerScopeId(), 'remotehosts', id, 'passward',
-            pwd, this.readVncResetEpoch());
-          // Never recreate the retired local password shadow while disabling
-          // encryption. If it was the only recoverable legacy value, it has
-          // now been promoted into the canonical column above.
-          if (legacyPasswordIndex >= 0) { vb['password'] = ''; }
-          changed = true;
-        } else if (legacyPassword !== '') {
-          // A plaintext legacy shadow cannot override canonical passward.
-          vb['password'] = '';
-          changed = true;
-        }
-        if (crypto.isEncrypted(sshData)) {
-          vb['sshkeydata'] = crypto.decryptScopedOrLegacy(
-            this.currentOwnerScopeId(), 'remotehosts', id,
-            'sshkeydata', sshData, this.readVncResetEpoch());
-          changed = true;
-        }
-        if (changed) {
-          const predicates = new relationalStore.RdbPredicates('remotehosts');
-          predicates.equalTo('id', id);
-          this.addCurrentOwnerPredicate(predicates);
-          if (rdbSingleRowAffected(this.store.updateSync(vb, predicates))) {
-            if (!this.recordLocalMutation('remotehosts', id, 'crypto_decrypt')) {
-              throw new Error('decrypt remotehosts journal failed id=' + id);
-            }
-            count++;
-            hostsChanged = true;
-          } else {
-            throw new Error('decrypt remotehosts update failed id=' + id);
-          }
-        }
-      }
-      hostRs.close();
-
-      // 2. rdpcredentials: 解密 password
-      const rdpPredicates = new relationalStore.RdbPredicates('rdpcredentials');
-      this.addCurrentOwnerPredicate(rdpPredicates);
-      const rdpRs = this.store.querySync(rdpPredicates);
-      while (rdpRs.goToNextRow()) {
-        const id: string = rdpRs.getString(rdpRs.getColumnIndex('id'));
-        const pwd: string = rdpRs.getString(rdpRs.getColumnIndex('password'));
-        const vb: relationalStore.ValuesBucket = {};
-        if (crypto.isEncrypted(pwd)) {
-          vb['password'] = crypto.decryptScopedOrLegacy(
-            this.currentOwnerScopeId(), 'rdpcredentials', id,
-            'password', pwd, this.readVncResetEpoch());
-          const predicates = new relationalStore.RdbPredicates('rdpcredentials');
-          predicates.equalTo('id', id);
-          this.addCurrentOwnerPredicate(predicates);
-          if (rdbSingleRowAffected(this.store.updateSync(vb, predicates))) {
-            if (!this.recordLocalMutation('rdpcredentials', id, 'crypto_decrypt')) {
-              throw new Error('decrypt rdpcredentials journal failed id=' + id);
-            }
-            count++;
-            rdpCredentialsChanged = true;
-          } else {
-            throw new Error('decrypt rdpcredentials update failed id=' + id);
-          }
-        }
-      }
-      rdpRs.close();
-
-      // 3. sshkeys: 解密 privatekey
-      const keyPredicates = new relationalStore.RdbPredicates('sshkeys');
-      this.addCurrentOwnerPredicate(keyPredicates);
-      const keyRs = this.store.querySync(keyPredicates);
-      while (keyRs.goToNextRow()) {
-        const id: string = keyRs.getString(keyRs.getColumnIndex('id'));
-        const pk: string = keyRs.getString(keyRs.getColumnIndex('privatekey'));
-        if (crypto.isEncrypted(pk)) {
-          const vb: relationalStore.ValuesBucket = {};
-          vb['privatekey'] = crypto.decryptScopedOrLegacy(
-            this.currentOwnerScopeId(), 'sshkeys', id,
-            'privatekey', pk, this.readVncResetEpoch());
-          const predicates = new relationalStore.RdbPredicates('sshkeys');
-          predicates.equalTo('id', id);
-          this.addCurrentOwnerPredicate(predicates);
-          if (rdbSingleRowAffected(this.store.updateSync(vb, predicates))) {
-            if (!this.recordLocalMutation('sshkeys', id, 'crypto_decrypt')) {
-              throw new Error('decrypt sshkeys journal failed id=' + id);
-            }
-            count++;
-            sshKeysChanged = true;
-          } else {
-            throw new Error('decrypt sshkeys update failed id=' + id);
-          }
-        }
-      }
-      keyRs.close();
-
-      // 4. totpentries: 解密 secret
-      const totpPredicates = new relationalStore.RdbPredicates('totpentries');
-      this.addCurrentOwnerPredicate(totpPredicates);
-      const totpRs = this.store.querySync(totpPredicates);
-      while (totpRs.goToNextRow()) {
-        const id: string = totpRs.getString(totpRs.getColumnIndex('id'));
-        const sec: string = totpRs.getString(totpRs.getColumnIndex('secret'));
-        if (crypto.isEncrypted(sec)) {
-          const vb: relationalStore.ValuesBucket = {};
-          vb['secret'] = crypto.decryptScopedOrLegacy(
-            this.currentOwnerScopeId(), 'totpentries', id,
-            'secret', sec, this.readVncResetEpoch());
-          const predicates = new relationalStore.RdbPredicates('totpentries');
-          predicates.equalTo('id', id);
-          this.addCurrentOwnerPredicate(predicates);
-          if (rdbSingleRowAffected(this.store.updateSync(vb, predicates))) {
-            if (!this.recordLocalMutation('totpentries', id, 'crypto_decrypt')) {
-              throw new Error('decrypt totpentries journal failed id=' + id);
-            }
-            count++;
-            totpEntriesChanged = true;
-          } else {
-            throw new Error('decrypt totpentries update failed id=' + id);
-          }
-        }
-      }
-      totpRs.close();
-
-      // 5. rustdeskrelays: 解密 API 密码、server key 和 accountsjson 内的账户密码
-      const relayPredicates = new relationalStore.RdbPredicates('rustdeskrelays');
-      this.addCurrentOwnerPredicate(relayPredicates);
-      const relayRs = this.store.querySync(relayPredicates);
-      while (relayRs.goToNextRow()) {
-        const id: string = relayRs.getString(relayRs.getColumnIndex('id'));
-        let changed: boolean = false;
-        const vb: relationalStore.ValuesBucket = {};
-        const apiPassword: string = relayRs.getString(relayRs.getColumnIndex('apipassword'));
-        const key: string = relayRs.getString(relayRs.getColumnIndex('key'));
-        if (crypto.isEncrypted(apiPassword)) {
-          vb['apipassword'] = crypto.decryptScopedOrLegacy(
-            this.currentOwnerScopeId(), 'rustdeskrelays', id,
-            'apipassword', apiPassword, this.readVncResetEpoch());
-          changed = true;
-        }
-        if (crypto.isEncrypted(key)) {
-          vb['key'] = crypto.decryptScopedOrLegacy(
-            this.currentOwnerScopeId(), 'rustdeskrelays', id, 'key',
-            key, this.readVncResetEpoch());
-          changed = true;
-        }
-        const accountsIdx: number = relayRs.getColumnIndex('accountsjson');
-        if (accountsIdx >= 0) {
-          const accountsJson: string = relayRs.getString(accountsIdx);
-          if (accountsJson !== '') {
-            try {
-              const accounts: RustDeskAccountJSON[] = JSON.parse(accountsJson) as RustDeskAccountJSON[];
-              for (let i = 0; i < accounts.length; i++) {
-                if (crypto.isEncrypted(accounts[i].password)) {
-                  accounts[i].password = crypto.decryptScopedOrLegacy(
-                    this.currentOwnerScopeId(), 'rustdeskrelays', id,
-                    'accounts/' + accounts[i].id + '/password',
-                    accounts[i].password, this.readVncResetEpoch());
-                  changed = true;
-                }
-              }
-              if (changed) {
-                vb['accountsjson'] = JSON.stringify(accounts);
-              }
-            } catch (err) {
-              throw new Error('[decryptAllData] rustdesk accounts 解密失败: ' + DataCrypto.errDetail(err));
-            }
-          }
-        }
-        if (changed) {
-          const predicates = new relationalStore.RdbPredicates('rustdeskrelays');
-          predicates.equalTo('id', id);
-          this.addCurrentOwnerPredicate(predicates);
-          if (rdbSingleRowAffected(this.store.updateSync(vb, predicates))) {
-            if (!this.recordLocalMutation('rustdeskrelays', id, 'crypto_decrypt')) {
-              throw new Error('decrypt rustdeskrelays journal failed id=' + id);
-            }
-            count++;
-            relaysChanged = true;
-          } else {
-            throw new Error('decrypt rustdeskrelays update failed id=' + id);
-          }
-        }
-      }
-      relayRs.close();
-
-      // 6. VNC secret owner: convert encrypted_v2/v3 to the explicitly
-      // confirmed plain-v1 envelope before the global DEK is removed. This is a
-      // transactional migration; a single undecryptable row aborts the whole
-      // status transition instead of leaving an unreadable half-migrated set.
-      const vncDecrypted: number = this.decryptVncSecretsForDisable(crypto);
-      count += vncDecrypted;
-      vncRecordsChanged = vncDecrypted > 0;
-
-      // Device-local extension secrets are not represented by a cloud column.
-      // When encryption is disabled, convert the SSH passphrase in place and
-      // wipe restricted-admin material instead of leaving inaccessible cipher
-      // text (or a plaintext NTLM hash) behind.
-      count += this.decryptSensitiveLocalExtensions(crypto);
-
-      if (manageTransaction) { this.commitTrackedTransaction(); }
-      if (pushChanges && manageTransaction) {
-        if (hostsChanged) { this.pushTable('remotehosts'); }
-        if (rdpCredentialsChanged) { this.pushTable('rdpcredentials'); }
-        if (relaysChanged) { this.pushTable('rustdeskrelays'); }
-        if (sshKeysChanged) { this.pushTable('sshkeys'); }
-        if (totpEntriesChanged) { this.pushTable('totpentries'); }
-        if (vncRecordsChanged) { this.pushTable(VNC_CLOUD_TABLE); }
-      }
-
-      hilog.info(0x0001, 'CloudSync', "[decryptAllData] 已解密 " + count.toString() + " 条记录");
-    } catch (e) {
-      if (!manageTransaction) {
-        throw new Error(
-          '[decryptAllData] active transaction failed: ' +
-          DataCrypto.errDetail(e));
-      }
-      try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
-      hilog.error(0x0001, 'CloudSync', "[decryptAllData] 失败: " + DataCrypto.errDetail(e));
-      return -1;
-    }
-    return count;
-  }
-
-  /**
-   * Convert active VNC encrypted_v2/v3 rows only in device-local mirrors.
-   * The distributed cloud mirror must remain encrypted: disabling local
-   * encryption is not consent to publish plain-v1 or rewrite another device.
-   */
-  private decryptVncSecretsForDisable(crypto: DataCrypto): number {
-    if (!this.store) { throw new Error('VNC store unavailable'); }
-    const tables: string[] = [
-      VNC_LOCAL_TABLE, LEGACY_VNC_CLOUD_TABLE
-    ];
-    let changedCount: number = 0;
-    for (let tableIndex = 0; tableIndex < tables.length; tableIndex++) {
-      const table: string = tables[tableIndex];
-      let rows: relationalStore.ResultSet | null = null;
-      try {
-        const predicates = new relationalStore.RdbPredicates(table);
-        this.addCurrentOwnerPredicate(predicates);
-        rows = this.store.querySync(predicates);
-      } catch (_e) {
-        if (table === LEGACY_VNC_CLOUD_TABLE) { continue; }
-        throw new Error('VNC table read failed: ' + table);
-      }
+  // Closing an empty vault is safe. Never generate a plaintext copy to close a vault.
+  private hasSavedVaultSecrets(): boolean {
+    if (!this.store) throw new Error('store unavailable');
+    const fields: Record<string, string[]> = {};
+    fields['remotehosts'] = ['passward','password','sshkeydata','sshkeypassphrase'];
+    fields['rdpcredentials'] = ['password'];
+    fields['sshkeys'] = ['privatekey'];
+    fields['totpentries'] = ['secret'];
+    fields['rustdeskrelays'] = ['apipassword','key'];
+    for (const table of Object.keys(fields).concat([VNC_CLOUD_TABLE,VNC_LOCAL_TABLE])) {
+      const p = new relationalStore.RdbPredicates(table);
+      this.addCurrentOwnerPredicate(p);
+      const rows = this.store.querySync(p);
       try {
         while (rows.goToNextRow()) {
-          const deletedFlagIndex: number = rows.getColumnIndex(relationalStore.Field.DELETED_FLAG_FIELD);
-          if (deletedFlagIndex >= 0 && rows.getLong(deletedFlagIndex) === 1) { continue; }
-          const record: VncRecord = this.vncRecordFromResult(rows);
-          if (!vncRecordHasActiveEncryptedCiphertext(record)) { continue; }
-          if (!vncRecordIsValid(record)) { throw new Error('invalid VNC secret row: ' + record.id); }
-          const metadata = vncPayloadObject(record.payload);
-          if (metadata === null) { throw new Error('invalid VNC secret metadata: ' + record.id); }
-          const storageMode: string =
-            vncSecretStorageModeFromPayload(record.payload);
-          let plaintext: string = '';
-          if (storageMode === 'encrypted_v3') {
-            plaintext = crypto.decryptVncFieldV3(
-              record.userId, VNC_CLOUD_TABLE, record.id, 'ciphertext',
-              record.ciphertext, record.resetEpoch);
-          } else if (storageMode === 'encrypted_v2') {
-            plaintext = crypto.decryptLegacyVncFieldV2(
-              'remotedesktop|vnc', VNC_CLOUD_TABLE, record.id,
-              'ciphertext', record.ciphertext);
-          } else {
-            throw new Error(
-              'unsupported encrypted VNC storage mode: ' + record.id);
+          if (table === VNC_CLOUD_TABLE || table === VNC_LOCAL_TABLE) {
+            if (rows.getString(rows.getColumnIndex('recordtype')) === 'secret' &&
+              rows.getString(rows.getColumnIndex('ciphertext')) !== '') return true;
+            continue;
           }
-          const encoded: string = encodePlainVncSecret(plaintext);
-          if (encoded === '') { throw new Error('VNC secret cannot be represented as plain-v1: ' + record.id); }
-          metadata['storageMode'] = 'plain_explicit_v1';
-          record.payload = vncCanonicalJson(metadata);
-          record.ciphertext = encoded;
-          record.envelopeVersion = VNC_PLAIN_SECRET_ENVELOPE_VERSION;
-          record.cryptoVersion = 0;
-          record.keyVersion = 0;
-          record.aadVersion = 0;
-          record.syncVersion = Math.max(0, record.syncVersion) + 1;
-          record.updatedAt = Date.now();
-          record.payloadHashSha256 = vncPayloadHashSha256(record.payload);
-          const source: Record<string, string> = vncRecordToCloudRow(record);
-          const bucket: relationalStore.ValuesBucket = {};
-          for (let i = 0; i < VNC_RECORD_COLUMNS.length; i++) {
-            const column: string = VNC_RECORD_COLUMNS[i];
-            const value: string = source[column];
-            if (['envelopeversion', 'cryptoversion', 'keyversion', 'aadversion', 'syncversion',
-              'schemaversion', 'resetepoch', 'createdat', 'updatedat', 'deletedat'].indexOf(column) >= 0) {
-              bucket[column] = Number(value);
-            } else {
-              bucket[column] = value;
-            }
+          for (const field of fields[table]) {
+            const i = rows.getColumnIndex(field);
+            if (i >= 0 && !rows.isColumnNull(i) && rows.getString(i) !== '') return true;
           }
-          bucket['localonly'] = 1;
-          const predicates = new relationalStore.RdbPredicates(table);
-          predicates.equalTo('id', record.id);
-          predicates.equalTo('userid', record.userId);
-          if (!rdbSingleRowAffected(this.store.updateSync(bucket, predicates))) {
-            throw new Error('VNC secret update failed: ' + table + '/' + record.id);
+          if (table === 'rustdeskrelays') {
+            const raw = rows.getString(rows.getColumnIndex('accountsjson'));
+            if (raw && (JSON.parse(raw) as Array<Record<string,string>>)
+              .some((account: Record<string,string>): boolean => !!account['password'])) return true;
           }
-          if (!this.recordLocalMutation(table, record.id, 'crypto_decrypt')) {
-            throw new Error('VNC secret journal failed: ' + table + '/' + record.id);
-          }
-          changedCount++;
         }
-      } finally {
-        rows.close();
-      }
+      } finally { rows.close(); }
     }
-    return changedCount;
-  }
-
-  /** Runs inside decryptAllData's active RDB transaction. */
-  private decryptSensitiveLocalExtensions(crypto: DataCrypto): number {
-    if (!this.store) { throw new Error('local extension store unavailable'); }
-    let changedCount: number = 0;
-    const rows = this.store.querySync(new relationalStore.RdbPredicates('localextensions'));
+    const extensions = this.store.querySync(new relationalStore.RdbPredicates('localextensions'));
     try {
-      while (rows.goToNextRow()) {
-        const id: string = rows.getString(rows.getColumnIndex('id'));
-        const table: string = rows.getString(rows.getColumnIndex('tablename'));
-        const recordId: string = rows.getString(rows.getColumnIndex('recordid'));
-        if (id === '' || recordId === '') { throw new Error('invalid local extension identity'); }
+      while (extensions.goToNextRow()) {
+        const table = extensions.getString(extensions.getColumnIndex('tablename'));
+        if (table !== 'remotehosts' && table !== DYNAMIC_LAN_HOST_EXTENSION_TABLE &&
+          table !== RDP_RESTRICTED_ADMIN_SECRET_TABLE) continue;
+        const recordId = extensions.getString(extensions.getColumnIndex('recordid'));
         if (table === RDP_RESTRICTED_ADMIN_SECRET_TABLE) {
-          if (!this.rdpRestrictedAdminSecretOwnedByCurrentScope(recordId)) { continue; }
-        } else if (table === 'remotehosts') {
-          const ownerPredicates = new relationalStore.RdbPredicates('remotehosts');
-          ownerPredicates.equalTo('id', recordId);
-          this.addCurrentOwnerPredicate(ownerPredicates);
-          const ownerRows: relationalStore.ResultSet = this.store.querySync(ownerPredicates);
-          const owned: boolean = ownerRows.goToFirstRow();
-          ownerRows.close();
-          if (!owned) { continue; }
-        }
-        const predicates = new relationalStore.RdbPredicates('localextensions');
-        predicates.equalTo('id', id);
-        if (table === RDP_RESTRICTED_ADMIN_SECRET_TABLE) {
-          if (!rdbSingleRowAffected(this.store.deleteSync(predicates))) {
-            throw new Error('restricted admin extension wipe failed id=' + id);
-          }
-          changedCount++;
+          if (this.rdpRestrictedAdminSecretOwnedByCurrentScope(recordId)) return true;
           continue;
         }
-        if (table !== 'remotehosts' && table !== DYNAMIC_LAN_HOST_EXTENSION_TABLE) { continue; }
-        const payload: string = rows.getString(rows.getColumnIndex('payload'));
-        const parsed: Object = JSON.parse(payload) as Object;
-        if (!parsed || Array.isArray(parsed)) {
-          throw new Error('invalid local extension payload id=' + id);
+        const values = JSON.parse(extensions.getString(extensions.getColumnIndex('payload'))) as Record<string,string>;
+        if (table === DYNAMIC_LAN_HOST_EXTENSION_TABLE) {
+          if (values['ownerid'] === this.currentOwnerScopeId() &&
+            DEVICE_LOCAL_HOST_SECRET_KEYS.some((key: string): boolean => !!values[key])) return true;
+        } else if (['password','sshkeypassphrase','sshproxypassword','sshproxykeypassphrase']
+          .some((key: string): boolean => !!values[key])) {
+          const p = new relationalStore.RdbPredicates('remotehosts');
+          p.equalTo('id', recordId);
+          this.addCurrentOwnerPredicate(p);
+          const owners = this.store.querySync(p, ['id']);
+          try { if (owners.goToFirstRow()) return true; } finally { owners.close(); }
         }
-        const source: Record<string, string> = parsed as Record<string, string>;
-        if (table === DYNAMIC_LAN_HOST_EXTENSION_TABLE &&
-          source['ownerid'] !== this.currentOwnerScopeId()) {
-          continue;
-        }
-        const next: Record<string, string> = {};
-        const keys: string[] = Object.keys(source);
-        let changed: boolean = false;
-        for (let i = 0; i < keys.length; i++) {
-          const key: string = keys[i];
-          const value: string = source[key];
-          // This retired shadow must never survive an encryption transition.
-          if (table === 'remotehosts' && key === 'password') { changed = true; continue; }
-          const remoteHostSecret: boolean = table === 'remotehosts' &&
-            (key === 'sshkeypassphrase' || key === 'sshproxypassword' ||
-              key === 'sshproxykeypassphrase');
-          const dynamicHostSecret: boolean = table === DYNAMIC_LAN_HOST_EXTENSION_TABLE &&
-            DEVICE_LOCAL_HOST_SECRET_KEYS.indexOf(key) >= 0;
-          if ((remoteHostSecret || dynamicHostSecret) && crypto.isEncrypted(value)) {
-            const aadTable: string = dynamicHostSecret
-              ? DYNAMIC_LAN_HOST_AAD_TABLE : 'localextensions/remotehosts';
-            next[key] = crypto.decryptScopedOrLegacy(
-              this.currentOwnerScopeId(), aadTable,
-              recordId, key, value,
-              this.readVncResetEpoch());
-            changed = true;
-          } else {
-            next[key] = value;
-          }
-        }
-        if (!changed) { continue; }
-        if (Object.keys(next).length === 0) {
-          if (!rdbSingleRowAffected(this.store.deleteSync(predicates))) {
-            throw new Error('empty host extension cleanup failed id=' + id);
-          }
-        } else {
-          const bucket: relationalStore.ValuesBucket = {
-            payload: JSON.stringify(next), updatedat: Date.now()
-          };
-          if (!rdbSingleRowAffected(this.store.updateSync(bucket, predicates))) {
-            throw new Error('host extension decrypt failed id=' + id);
-          }
-        }
-        changedCount++;
       }
-    } finally {
-      rows.close();
-    }
-    return changedCount;
+    } finally { extensions.close(); }
+    return false;
   }
 
   /** Caller owns the active transaction. The reset epoch and status survive. */
@@ -11530,7 +11252,7 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
   }
 
   /**
-   * Decrypts every sensitive row, clears KDF material and commits the disabled
+   * Closes an empty vault, clears KDF material and commits the disabled
    * status in one transaction. A caller may clear the in-memory DEK only after
    * this method returns a non-negative count.
    */
@@ -11562,6 +11284,9 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
       !cryptoLifecycleCanDisable(this.cryptoLifecycleState)) {
       return -1;
     }
+    try {
+      if (this.hasSavedVaultSecrets()) return -2;
+    } catch (_) { return -1; }
     const selectionSnapshot: CryptoCloudSelectionSnapshot | null =
       this.pauseCloudSelectionForLocalCryptoTransition(false);
     if (selectionSnapshot === null) { return -1; }
@@ -11576,10 +11301,9 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
       return -1;
     }
     this.cryptoLifecycleState = disablingState;
-    let count: number = -1;
     try {
       this.store.beginTransaction();
-      count = this.decryptAllData(crypto, false, false, lease);
+      if (this.hasSavedVaultSecrets()) throw new Error('vault contains saved secrets');
       this.clearCryptoSecretsInActiveTransaction();
       if (!rdbInsertSucceeded(this.store.insertSync(
         'cryptoparams',
@@ -11620,7 +11344,7 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
       return -1;
     }
     this.pushCryptoTransitionTables(false);
-    return count;
+    return 0;
   }
 
   /**
@@ -13453,14 +13177,11 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
   private encryptIfReady(crypto: DataCrypto, table: string,
     recordId: string, fieldName: string, value: string): string {
     if (value === '') { return value; }
-    if (sensitiveWriteRequiresUnlock(crypto.isSetupComplete(), crypto.isReady())) {
-      throw new Error('unlock_required');
+    if (!crypto.isReady() || !crypto.isSetupComplete()) {
+      throw new Error('保存凭据需要先设置并解锁主密码');
     }
-    return crypto.isReady()
-      ? crypto.migrateValueToScopedV3(
-        this.currentOwnerScopeId(), table, recordId, fieldName, value,
-        this.readVncResetEpoch())
-      : value;
+    return crypto.migrateValueToScopedV3(
+      this.currentOwnerScopeId(), table, recordId, fieldName, value, this.readVncResetEpoch());
   }
 
   private decryptIfReady(crypto: DataCrypto, table: string,
@@ -14348,9 +14069,11 @@ try { this.rollbackTrackedTransaction(); } catch (_ignored) {}
       record.deletedAt <= 0 &&
       vncSecretStorageModeFromPayload(record.payload) ===
         'plain_explicit_v1';
-    // Explicit plaintext consent is device-local. It never authorizes a
-    // portable/cloud copy, even when the VNC secret scope is selected.
-    const effectiveLocalOnly: boolean = localOnly || plainSecret ||
+    if (plainSecret) {
+      return this.setLastMutation(DataMutationResult.failure(record.id, 'unlock_required',
+        '写入 VNC 凭据需要先设置并解锁主密码'));
+    }
+    const effectiveLocalOnly: boolean = localOnly ||
       vncRecordContainsDevicePrivateEndpoint(record) ||
       this.selectionReenableBlocked(VNC_CLOUD_TABLE) ||
       (!forceCloud &&

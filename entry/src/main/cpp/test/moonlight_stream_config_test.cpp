@@ -675,7 +675,7 @@ RDP_TEST_CASE(moonlight_product_streaming_policy_rejects_unproven_modes) {
     RDP_ASSERT(moonlightProductStreamingPolicyAllows(
         MoonlightStreamLatencyMode::LowLatency,
         MoonlightStreamEncryptionPolicy::Compatible));
-    RDP_ASSERT(!moonlightProductStreamingPolicyAllows(
+    RDP_ASSERT(moonlightProductStreamingPolicyAllows(
         MoonlightStreamLatencyMode::LowLatency,
         MoonlightStreamEncryptionPolicy::Required));
     RDP_ASSERT(!moonlightProductStreamingPolicyAllows(

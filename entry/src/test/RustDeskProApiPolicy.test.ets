@@ -19,6 +19,12 @@ export default function rustDeskProApiPolicyTest() {
     it('normalizes_server_url_without_changing_scheme', 0, () => {
       expect(normalizeRustDeskProServerUrl('https://pro.example/api/')).assertEqual('https://pro.example');
       expect(normalizeRustDeskProServerUrl('http://10.0.0.2:21114///')).assertEqual('http://10.0.0.2:21114');
+      expect(normalizeRustDeskProServerUrl('http://[fd7a::1]:21114/api')).assertEqual('http://[fd7a::1]:21114');
+      for (const base of ['http://name@elsewhere', 'https://one#two', 'http://example?query']) {
+        let rejected: boolean = false;
+        try { normalizeRustDeskProServerUrl(base); } catch (_error) { rejected = true; }
+        expect(rejected).assertTrue();
+      }
     });
 
     it('builds_client_compatible_login_body', 0, () => {

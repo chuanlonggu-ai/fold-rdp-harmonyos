@@ -15,13 +15,13 @@ export default function vncSecretStoragePolicyTest(): void {
       expect(decision.mode).assertEqual('');
     });
 
-    it('requires_explicit_confirmation_for_plain_remembered_passwords', 0, (): void => {
+    it('refuses_plain_writes_even_with_legacy_consent', 0, (): void => {
       const decision = decideVncSecretStorage(true, false, false, false);
       expect(decision.allowed).assertFalse();
-      expect(decision.code).assertEqual('plain_confirmation_required');
+      expect(decision.code).assertEqual('setup_required');
       const confirmed = decideVncSecretStorage(true, false, false, true);
-      expect(confirmed.allowed).assertTrue();
-      expect(confirmed.mode).assertEqual('plain_explicit_v1');
+      expect(confirmed.allowed).assertFalse();
+      expect(confirmed.mode).assertEqual('');
     });
 
     it('requires_unlock_for_encrypted_remembered_passwords', 0, (): void => {

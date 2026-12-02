@@ -1,6 +1,6 @@
 
-export const CURRENT_RELEASE_VERSION: string = '1.2.4';
-export const CURRENT_RELEASE_VERSION_CODE: number = 1001016;
+export const CURRENT_RELEASE_VERSION: string = '1.2.10';
+export const CURRENT_RELEASE_VERSION_CODE: number = 1001024;
 
 export interface ReleaseNotePage {
   id: string;
@@ -16,7 +16,13 @@ export interface ReleaseNotePage {
 
 /** One-line summary shown under the version in the 1.1.6+ 「新功能」 list. */
 export function releaseHeadline(version: string): string {
-  if (version === CURRENT_RELEASE_VERSION || version === '1.2.3') { return '新增 Windows 主机时，默认在连接时输入凭据。'; }
+  if (version === CURRENT_RELEASE_VERSION) return '简化 RDP 连接确认，完善主机搜索右键菜单。';
+  if (version === '1.2.9') return '验证远程设备身份，加密保护连接和备份。';
+  if (version === '1.2.8') return '手机选屏、连接分段诊断与会话内画质切换。';
+  if (version === '1.2.7') return 'VNC 默认打开主屏，按屏取图，保留会话工具栏。';
+  if (version === '1.2.6') return 'Mac 锁屏也能选屏，记住密码需要启用加密。';
+  if (version === '1.2.5') return 'VNC 多屏选屏与独立窗口，支持超宽 Mac 桌面。';
+  if (version === '1.2.4' || version === '1.2.3') { return '新增 Windows 主机时，默认在连接时输入凭据。'; }
   if (version === '1.2.1') { return '开源免费版：全部远程连接协议与基础功能。'; }
   if (version === '1.2.0') { return '全新视觉默认开启，SSH 与 PC 体验全面打磨。'; }
   if (version === '1.1.6') { return 'RDP 会话内传文件、VNC 多显示器切换、竖屏会话更顺手，连接、终端与设置体验全面打磨。'; }
@@ -24,7 +30,13 @@ export function releaseHeadline(version: string): string {
 }
 
 export function pagesForReleasedVersion(version: string): ReleaseNotePage[] {
-  if (version === CURRENT_RELEASE_VERSION || version === '1.2.3') { return currentReleasePages(); }
+  if (version === CURRENT_RELEASE_VERSION) return currentReleasePages();
+  if (version === '1.2.9') return release129Pages();
+  if (version === '1.2.8') return release128Pages();
+  if (version === '1.2.7') return release127Pages();
+  if (version === '1.2.6') return release126Pages();
+  if (version === '1.2.5') return release125Pages();
+  if (version === '1.2.4' || version === '1.2.3') { return release124Pages(); }
   if (version === '1.2.1') { return release121Pages(); }
   if (version === '1.2.0') { return release120Pages(); }
   if (version === '1.1.6') { return release116Pages(); }
@@ -40,6 +52,52 @@ export function currentReleasePageCount(): number {
 }
 
 function currentReleasePages(): ReleaseNotePage[] {
+  return [{
+    id: 'rdp-connect-confirmation', symbol: $rawfile('icons/shield-check.svg'), glyph: $r('sys.symbol.checkmark_shield'),
+    tag: '改进', title: '确认远程电脑后连接',
+    desc: '直连预检未取得证书时，可用的安全握手会自动继续。首次取得自签名证书时可核对详情，选择仅本次连接或信任并连接。'
+  }, {
+    id: 'host-search-menu', symbol: $rawfile('icons/shield-check.svg'), glyph: $r('sys.symbol.magnifyingglass'),
+    tag: '修复', title: '主机搜索支持右键菜单',
+    desc: '在电脑上右击搜索框可打开操作菜单，有搜索词时可快速清除。'
+  }];
+}
+
+function release129Pages(): ReleaseNotePage[] {
+  return [{
+    id: 'verified-remote-transport', symbol: $rawfile('icons/shield-check.svg'), glyph: $r('sys.symbol.checkmark_shield'),
+    tag: '改进', title: '通过 BackToPC 连接旧版服务',
+    desc: '将两款应用更新后，连接 BackToPC 中自己的设备或别人分享给你的设备。设备地址直连可用于旧版 VNC 和 RustDesk。公网 Pro 登录请使用 HTTPS。'
+  }, {
+    id: 'protected-backup-restore', symbol: $rawfile('icons/shield-check.svg'), glyph: $r('sys.symbol.lock_fill'),
+    tag: '修复', title: '恢复备份时保留本机的单项锁',
+    desc: '导入旧备份会保留现有记录的生物识别要求，并在写入前加密旧凭据。RDP 连接会核对本次确认的证书指纹。'
+  }];
+}
+
+function release128Pages(): ReleaseNotePage[] {
+  return [{id:'session-diagnostics-quality', symbol:$rawfile('icons/computer-desktop.svg'), glyph:$r('sys.symbol.display'),
+    tag:'改进', title:'看清连接进度，按主机选画质', desc:'RustDesk 分阶段显示首帧进度。VNC 性能面板可切换显示模式并查看传输速率，分窗时仅向可见屏幕请求更新。'}];
+}
+
+function release127Pages(): ReleaseNotePage[] {
+  return [{id:'vnc-primary-monitor', symbol:$rawfile('icons/computer-desktop.svg'), glyph:$r('sys.symbol.display'),
+    tag:'改进', title:'优先打开主屏', desc:'在顶部点编号切换屏幕，单屏按所选区域取图。原有的画质、输入和性能工具保留在独立的一行。'}];
+}
+
+function release126Pages(): ReleaseNotePage[] {
+  return [{id:'vnc-monitor-layout', symbol:$rawfile('icons/computer-desktop.svg'), glyph:$r('sys.symbol.display'),
+    tag:'修复', title:'Mac 锁屏也能选屏', desc:'支持锁屏和登录后的三屏布局。其他排列可从整张桌面框选，已确认的布局保存在本机。'},
+    {id:'saved-password-encryption', symbol:$rawfile('icons/computer-desktop.svg'), glyph:$r('sys.symbol.lock_fill'),
+      tag:'改进', title:'加密保存连接密码', desc:'设置并解锁主密码后可以记住密码，也可以仅为本次连接输入。'}];
+}
+
+function release125Pages(): ReleaseNotePage[] {
+  return [{id:'vnc-monitor-windows', symbol:$rawfile('icons/computer-desktop.svg'), glyph:$r('sys.symbol.display'),
+    tag:'新功能', title:'每块远端屏幕一个窗口', desc:'VNC 会话可在顶栏选屏或全部分窗。Mac 仅报告合并桌面时，可确认匹配的三屏布局。'}];
+}
+
+function release124Pages(): ReleaseNotePage[] {
   return [{
     id: 'fold-connect-time', symbol: $rawfile('icons/shield-check.svg'), glyph: $r('sys.symbol.checkmark_shield'),
     tag: '改进', title: '连接时输入 Windows 凭据',

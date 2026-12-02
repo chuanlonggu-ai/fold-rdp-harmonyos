@@ -44,8 +44,7 @@ import { VncSheetScaffold } from '../vnc/VncSheetScaffold';
 /** The VNC host summary in the words of the buttons the user picked, not the stored values. */
 function vncSecurityPolicyLabel(policy: string): string {
   if (policy === 'secure_only') { return '仅 TLS'; }
-  if (policy === 'allow_plaintext') { return '允许明文'; }
-  return '可信网络';
+  return 'TLS 或BackToPC';
 }
 
 function vncScalingModeLabel(mode: string): string {
@@ -88,7 +87,7 @@ export struct VncAddFlow {
   private passwordFromStoredProjection: boolean = false;
   private passwordProjectionBinding: string[] = [];
   private passwordProjectionInvalidated: boolean = false;
-  @State @Watch('reportDirty') rememberPassword: boolean = true;
+  @State @Watch('reportDirty') rememberPassword: boolean = false;
   @State @Watch('reportDirty') gatewayId: string = '';
   @State @Watch('reportDirty') tls: boolean = true;
   @State @Watch('reportDirty') viewOnly: boolean = false;
@@ -162,7 +161,7 @@ export struct VncAddFlow {
     this.displayOverrideEnabled = false;
     this.scalingMode = defaults.scalingMode;
     this.clipboardEnabled = defaults.clipboardEnabled;
-    this.securityPolicy = defaults.securityPolicy;
+    this.securityPolicy = defaults.securityPolicy === 'allow_plaintext' ? 'trusted_network' : defaults.securityPolicy;
     this.tls = defaults.securityPolicy === 'secure_only';
     this.passwordConfigured = false;
     this.passwordChanged = false;
@@ -171,7 +170,7 @@ export struct VncAddFlow {
     this.passwordProjectionInvalidated = false;
     this.password = '';
     // A new host remembers the entered password by default (as RustDesk does); editing keeps its choice below.
-    this.rememberPassword = true;
+    this.rememberPassword = false;
     if (this.transport === 'ultravnc_repeater') {
       const gateway: VncGatewayView | undefined = this.selectedGateway();
       if (gateway !== undefined) {
@@ -201,7 +200,7 @@ export struct VncAddFlow {
       this.displayOverrideEnabled = host.displayOverrideEnabled;
       this.scalingMode = host.scalingMode;
       this.clipboardEnabled = host.clipboardEnabled;
-      this.securityPolicy = host.securityPolicy;
+      this.securityPolicy = host.securityPolicy === 'allow_plaintext' ? 'trusted_network' : host.securityPolicy;
       this.tls = host.tls;
       const gateway: VncGatewayView | undefined = this.selectedGateway();
       if (host.transport === 'ultravnc_repeater' && gateway !== undefined) {
@@ -410,7 +409,7 @@ export struct VncAddFlow {
       values.host = canonicalVncNetworkHost(values.host, values.port);
     }
     if (this.securityPolicy === 'secure_only' && !this.tls) {
-      this.errorText = '当前安全策略要求 TLS，请打开 TLS 或选择可信网络/允许明文';
+      this.errorText = '请打开主机 TLS。要直连BackToPC中已授权的电脑，可选择“TLS 或BackToPC”。';
       return null;
     }
     return values;
@@ -436,8 +435,8 @@ export struct VncAddFlow {
     passwordMutation: SecretEditMutationKind): void {
     if (this.securityPolicy === 'allow_plaintext') {
       promptAction.showDialog({
-        title: '确认允许 VNC 明文连接',
-        message: '该策略会允许不加密的 VNC 连接。请确认当前网络可信，并了解密码和屏幕内容可能被窃听。',
+        title: '使用BackToPC连接 VNC',
+        message: '关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。',
         buttons: [{ text: '取消', color: this.pal().text2 }, { text: '确认保存', color: this.pal().danger }]
       }).then((result: Object): void => {
         const dialogResult: Record<string, number> = result as Record<string, number>;
@@ -467,18 +466,7 @@ export struct VncAddFlow {
         return;
       }
       if (!crypto.isSetupComplete()) {
-        promptAction.showDialog({
-          title: '确认保存未加密密码',
-          message: '应用加密未启用。打开“记住密码”会把 VNC 密码以未加密形式保存到 VNC 数据中；也可以关闭此选项，仅在连接时临时输入。',
-          buttons: [{ text: '关闭记住密码', color: this.pal().text2 },
-            { text: '确认保存', color: this.pal().danger }]
-        }).then((result: Object): void => {
-          const dialogResult: Record<string, number> = result as Record<string, number>;
-          if (dialogResult['index'] === 1) {
-            this.dispatchSave(values, password, connectNow, true,
-              decision.storageMutation);
-          }
-        });
+        this.errorText = '请先在设置中启用端到端加密，或关闭“记住密码”临时连接';
         return;
       }
     }
@@ -491,7 +479,7 @@ export struct VncAddFlow {
     const crypto: DataCrypto = DataCrypto.getInstance();
     if (crypto.isReady()) { return '使用应用加密保存到独立 VNC secret'; }
     if (crypto.isSetupComplete()) { return '应用加密已锁定，解锁后才能保存；仍可临时连接'; }
-    return '应用加密未启用，保存前会单独确认未加密风险';
+    return '请在设置中启用端到端加密后再保存密码';
   }
 
   private securityStorageHint(): string {
@@ -643,10 +631,9 @@ export struct VncAddFlow {
       Text('安全策略').fontSize(12).fontColor(this.pal().text2).margin({ top: 7, bottom: 7 })
       Row() {
         this.securityButton('仅 TLS', 'secure_only')
-        this.securityButton('可信网络', 'trusted_network', false, 6)
-        this.securityButton('允许明文', 'allow_plaintext', true, 6)
+        this.securityButton('TLS 或BackToPC', 'trusted_network', false, 6)
       }.width('100%').margin({ bottom: 10 })
-      Text('密码单独加密保存，只用于这台 VNC 主机。')
+      Text('关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。')
         .fontSize(11).fontColor(this.pal().text3).lineHeight(17).width('100%')
     }.width('100%')
   }
@@ -726,7 +713,8 @@ export struct VncAddFlow {
             this.redactedValue((this.selectedGateway() as VncGatewayView).host) + ':' + this.portText)
           this.reviewRow('目标 ID', this.redactedValue(this.endpointAddress()))
         }
-        this.reviewRow('安全', (this.tls ? 'TLS 加密' : '不加密') + ' · 策略：' + vncSecurityPolicyLabel(this.securityPolicy))
+        ForEach([(this.tls ? '主机 TLS' : 'BackToPC加密通道') + ' · 策略：' + vncSecurityPolicyLabel(this.securityPolicy)],
+          (summary: string) => { this.reviewRow('安全', summary) }, (summary: string): string => summary)
         this.reviewRow('交互', (this.viewOnly ? '只读' : '可控制') + ' · ' +
           (this.displayOverrideEnabled ? vncScalingModeLabel(this.scalingMode) : '跟随全局显示') +
           (this.clipboardEnabled ? ' · 剪贴板' : ' · 无剪贴板'))

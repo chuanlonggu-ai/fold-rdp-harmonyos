@@ -133,7 +133,7 @@ export default function moonlightSettingsPolicyTest(): void {
       expect(resolved.effective.video.fps).assertEqual(60);
       expect(resolved.requested.video.latencyMode).assertEqual('smooth');
       expect(resolved.effective.video.latencyMode).assertEqual('lowLatency');
-      expect(resolved.effective.network.streamEncryption).assertEqual('auto');
+      expect(resolved.effective.network.streamEncryption).assertEqual('required');
       expect(resolved.requested.input.forwardSystemShortcuts).assertTrue();
       expect(resolved.effective.input.forwardSystemShortcuts).assertFalse();
       expect(resolved.requested.input.controlMode).assertEqual('keyboardMouse');

@@ -3000,7 +3000,7 @@ export struct RustDeskRelayPage {
           Text('地址簿地址独立于中继配置；修改地址后请重新登录并同步。登录凭证只保存在本机，不参与华为云同步。')
             .fontSize(12).fontColor(this.pal().text3).fontFamily(this.font()).lineHeight(18)
             .width('100%').margin({ bottom: 14 })
-          this._f({ label: 'Server Pro 地址簿地址', hint: 'http://pro.example.com:21114', value: this.formProServer, onChange: (v: string) => { this.formProServer = v; } })
+          this._f({ label: 'Server Pro 地址簿地址', hint: 'https://pro.example.com', value: this.formProServer, onChange: (v: string) => { this.formProServer = v; } })
           this._f({ label: '用户名', hint: 'user@example.com', value: this.formProUser, onChange: (v: string) => { this.formProUser = v; } })
           this._f({ label: '密码', hint: '不会保存密码', value: this.formProPwd, onChange: (v: string) => { this.formProPwd = v; }, password: true })
           if (this.formProError !== '') {

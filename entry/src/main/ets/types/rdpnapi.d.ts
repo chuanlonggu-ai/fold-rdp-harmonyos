@@ -1,5 +1,12 @@
 import { NativeVideoDiagnosticEvidence } from './VideoDiagnosticEvidence';
 declare module 'librdpnapi.so' {
+export function installMeshDialPublisher(publish: (id: string, host: string, port: number, timeoutMs: number) => void): boolean;
+export function completeMeshDial(id: string, port: number, clientProof: string, serverProof: string): void;
+
+export interface RustDeskProMeshResponse { status: number; body: string; }
+export function rustDeskProMeshRequest(baseUrl: string, path: string, method: string,
+  token: string, body: string): Promise<RustDeskProMeshResponse>;
+
 export interface SessionTrafficSnapshot {
   available: boolean; sessionId: number; generation: string; scope: string; sampleMs: number;
   rxHigh: number; rxLow: number; txHigh: number; txLow: number;
@@ -235,6 +242,9 @@ export function stopSystemKeyCapture(token: number): number;
   export function getRustDeskDiagnostics(sessionId: number): RustDeskDiagnosticsSnapshot;
   export function replayPendingRustDeskFrame(sessionId: number): boolean;
   export function getRustDeskDisplayCapabilities(sessionId: number): RustDeskDisplayCapabilities;
+  export function setVncQualityPreset(sessionId: number, generation: number, fast: boolean): boolean;
+  export function vncMonitorView(sessionId: number, generation: number, operation: number,
+    arg: number, arg2?: number, x?: number, y?: number, w?: number, h?: number): VncMonitorResult | null;
   export function getVncDisplayCapabilities(sessionId: number): VncDisplayCapabilities;
   export function switchVncDisplay(sessionId: number, monitor: number): boolean;
   export function attachRustDeskMultiCanvasPreview(sessionId: number, display: number,
@@ -419,7 +429,15 @@ export function stopSystemKeyCapture(token: number): number;
   export function sshTerminalRendererMode(handle: number): TerminalCoreMode;
 }
 
+export interface VncMonitorResult {
+  token: number;
+  sequence: number;
+  width: number;
+  height: number;
+  pixels: ArrayBuffer;
+}
 export interface VncDisplayCapabilities {
+  screenLayout?: string;
   supported: boolean;
   mode: 'serverSelection' | 'unsupported';
   monitorCount: number;
@@ -1253,7 +1271,7 @@ export interface SessionConfig {
   rdFps?: number;            // 0=tier default, 1..120 cap (quality tier stays 30)
   rdDirectIp?: boolean;      // 直连IP模式
   rdExplicitPhone?: boolean; // session-only verified manual target choice
-  rdConnectionStrategy?: 'force_relay' | 'direct_ip' | 'auto';
+  rdConnectionStrategy?: 'tailnet_peer' | 'direct_ip' | 'force_relay' | 'auto';
   rdDirectPort?: number;     // 直连端口
   rdLanDiscovery?: boolean;  // LAN发现
   rdPrivacyMode?: boolean;   // 隐私模式
@@ -1292,6 +1310,7 @@ export interface SessionConfig {
   vncPreferredEncoding?: string;
   vncColorDepth?: string;
   vncFrameRateLimit?: number;
+  vncMonitorRegions?: boolean;
   vncExpectedCertificateFingerprintSha256?: string;
 }
 

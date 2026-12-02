@@ -4,10 +4,11 @@ import { vncGatewayAvailability, VNC_GATEWAY_PROTOCOL_VERSION } from
 
 export default function vncGatewayProtocolPolicyTest(): void {
   describe('VncGatewayProtocolPolicy', (): void => {
-    it('keeps_ultravnc_repeater_available_as_the_byte_pairing_transport', 0, (): void => {
+    it('requires_an_authenticated_final_peer_even_when_the_gateway_uses_tls', 0, (): void => {
       const result = vncGatewayAvailability('ultravnc_repeater', false, false);
-      expect(result.enabled).assertTrue();
-      expect(result.code).assertEqual('');
+      expect(result.enabled).assertFalse();
+      expect(result.code).assertEqual('E-VNC-MESH-GATEWAY');
+      expect(vncGatewayAvailability('ultravnc_repeater', true, false).enabled).assertFalse();
     });
 
     it('rejects_mode2_for_the_viewer_only_harmony_client', 0, (): void => {

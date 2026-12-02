@@ -30,7 +30,7 @@ explicitly. HIDAPI, PCSC, NFC and Windows Hello are disabled; it never calls
 the restricted USB DDK, uses a raw device FD, or opens a device path itself.
 Only the ArkTS owner can authorize, inspect and claim the chosen USB interface.
 
-libfido2 links against the existing per-ABI OpenSSL 3.4.1 archive and headers;
+libfido2 links against the per-ABI OpenSSL 3.5.9 archive and headers.
 CBOR is the separately pinned libcbor archive. zlib is resolved from the target
 SDK/system and is not redistributed by this dependency directory. The checked-in
 manifests identify the exact cross-build inputs; host OpenSSL versions used by

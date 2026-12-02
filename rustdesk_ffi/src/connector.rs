@@ -419,6 +419,7 @@ pub enum RustDeskConnectionStrategy {
     ForceRelay = 0,
     DirectIp = 1,
     Auto = 2,
+    TailnetPeer = 3,
 }
 
 impl RustDeskConnectionStrategy {
@@ -427,6 +428,7 @@ impl RustDeskConnectionStrategy {
             0 => Ok(Self::ForceRelay),
             1 => Ok(Self::DirectIp),
             2 => Ok(Self::Auto),
+            3 => Ok(Self::TailnetPeer),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid RustDesk connection strategy",
@@ -438,7 +440,8 @@ impl RustDeskConnectionStrategy {
 const AUTO_ROUTE_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(crate) fn route_deadline_for_strategy(strategy: RustDeskConnectionStrategy) -> Option<Instant> {
-    (strategy == RustDeskConnectionStrategy::Auto).then(|| Instant::now() + AUTO_ROUTE_TIMEOUT)
+    matches!(strategy, RustDeskConnectionStrategy::Auto | RustDeskConnectionStrategy::TailnetPeer)
+        .then(|| Instant::now() + AUTO_ROUTE_TIMEOUT)
 }
 
 fn route_stage_timeout(
@@ -1244,12 +1247,64 @@ impl RustDeskConnector {
     /// rendezvous_host: Rendezvous 服务器地址
     /// peer_id: 本端 peer ID
     /// password: 远程主机密码
+    fn legacy_session_channel(
+        &mut self, host: &str, port: u16, credentials: &RendezvousCredentials<'_>,
+        token: &str, peer_id: &str, conn_type: RendezvousConnType,
+        strategy: RustDeskConnectionStrategy, deadline: Option<Instant>,
+    ) -> io::Result<CryptoChannel> {
+        // Native legacy secretbox reuses the nonce space in both directions.
+        // Only a separate encrypted transport to the actual peer protects it.
+        // A RustDesk relay only authenticates the hop to the relay itself.
+        if strategy != RustDeskConnectionStrategy::TailnetPeer {
+            return Err(io::Error::new(ErrorKind::PermissionDenied,
+                "此 RustDesk 中继无法证明到目标设备的加密，请使用 Tailscale 设备地址直连。"));
+        }
+        let mut rd = RendezvousClient::new_with_connect_epoch(self.connect_epoch);
+        self.set_connect_state(ConnState::RendezvousConnecting);
+        let signed_control = credentials.server_public_key.is_some() && !token.is_empty();
+        // Even a credential-free lookup discloses the device ID to hbbs.
+        rd.connect_for_route(host, port, credentials.access_key, signed_control, true,
+            route_stage_timeout(deadline, Duration::from_secs(10), self.connect_epoch, "rendezvous connect")?)?;
+        self.set_connect_state(ConnState::RequestingRelay);
+        let response = rd.request_route_with_timeout(peer_id, credentials.access_key, token, conn_type,
+            RendezvousRouteOptions::automatic(NatType::UNKNOWN_NAT, 0, Vec::new()),
+            route_stage_timeout(deadline, Duration::from_secs(9), self.connect_epoch, "rendezvous route")?)?;
+        rd.disconnect();
+        if !response.peer_candidates.iter().any(|candidate|
+            candidate.transport == crate::protocol::rendezvous::PeerCandidateTransport::Tcp) {
+            return Err(crate::mesh_transport::denied());
+        }
+        self.decode_signed_peer_pk(peer_id, &response.signed_pk, credentials.server_public_key)?;
+        self.set_connect_state(ConnState::ConnectingToPeer);
+        let mut last = crate::mesh_transport::denied();
+        for candidate in response.peer_candidates.iter().filter(|candidate|
+            candidate.transport == crate::protocol::rendezvous::PeerCandidateTransport::Tcp).take(8) {
+            let timeout = route_stage_timeout(deadline, Duration::from_secs(10), self.connect_epoch, "Tailscale peer")?;
+            match crate::mesh_transport::dial(&candidate.address.ip().to_string(), candidate.address.port(), timeout) {
+                Ok(socket) => {
+                    socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+                    socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+                    let mut stream = PeerStream::from(socket);
+                    self.set_connect_state(ConnState::KeyExchanging);
+                    let key = self.secure_peer_connection(&mut stream, peer_id, &response.signed_pk,
+                                                          credentials.server_public_key)?;
+                    return Ok(match key {
+                        Some(key) => CryptoChannel::new(stream, &key, &key),
+                        None => CryptoChannel::new_plain(stream),
+                    });
+                }
+                Err(err) => last = err,
+            }
+        }
+        Err(last)
+    }
+
     pub fn connect(
         &mut self,
         rendezvous_host: &str,
         rendezvous_port: u16,
-        relay_fallback_port: u16,
-        relay_override_host: Option<&str>,
+        _relay_fallback_port: u16,
+        _relay_override_host: Option<&str>,
         server_key: &str,
         api_token: &str,
         peer_id: &str,
@@ -1262,7 +1317,7 @@ impl RustDeskConnector {
         request_approval: bool,
         shared_access_key: bool,
         connection_strategy: RustDeskConnectionStrategy,
-        nat_config: RustDeskNatTraversalConfig,
+        _nat_config: RustDeskNatTraversalConfig,
     ) -> io::Result<()> {
         if connection_strategy == RustDeskConnectionStrategy::DirectIp {
             return Err(io::Error::new(
@@ -1270,102 +1325,12 @@ impl RustDeskConnector {
                 "direct-IP strategy must use connect_direct",
             ));
         }
-        let credentials = RendezvousCredentials::new(server_key, shared_access_key);
-        let rendezvous_secure =
-            !shared_access_key && !server_key.trim().is_empty() && !api_token.trim().is_empty();
         let route_deadline = route_deadline_for_strategy(connection_strategy);
-        // === Phase 1: Rendezvous 握手 ===
-        self.set_connect_state(ConnState::RendezvousConnecting);
-        let mut rd = RendezvousClient::new_with_connect_epoch(self.connect_epoch);
-        // 客户端连接远端 ID 时不要 RegisterPeer；RegisterPeer 是被控端注册自己的 ID。
-        // Server Pro 的控制端会话 token 必须进入 PunchHoleRequest/RequestRelay。
-        // 只有同时拥有真实公钥和 token 时才启用 upstream 的 rendezvous secure_tcp。
-        rd.connect_with_timeout(
-            rendezvous_host,
-            rendezvous_port,
-            server_key,
-            rendezvous_secure,
-            route_stage_timeout(
-                route_deadline,
-                Duration::from_secs(10),
-                self.connect_epoch,
-                "rendezvous connect",
-            )?,
-        )?;
-
-        let local_address = rd.local_address().ok();
-        let (route_options, udp_lease) = self.prepare_rendezvous_route(
-            rendezvous_host,
-            rendezvous_port,
-            &rd,
-            connection_strategy,
-            nat_config,
-            route_deadline,
-        )?;
-
-        self.set_connect_state(ConnState::RequestingRelay);
-        let punch = rd.request_route_with_timeout(
-            peer_id,
-            credentials.access_key,
-            api_token,
-            RendezvousConnType::DEFAULT_CONN,
-            route_options,
-            route_stage_timeout(
-                route_deadline,
-                Duration::from_secs(9),
-                self.connect_epoch,
-                "rendezvous route request",
-            )?,
-        )?;
-
-        // === Phase 2: Peer TCP + 加密通道 ===
-        eprintln!(
-            "[RustDesk-FFI] route response strategy={:?} peer_candidates={} relay_endpoint={} relay_ticket={} signed_pk_len={}",
-            connection_strategy,
-            punch.peer_candidates.len(),
-            if punch.relay_server.is_empty() { "absent" } else { "present" },
-            if punch.relay_uuid.is_some() { "present" } else { "absent" },
-            punch.signed_pk.len()
-        );
-
-        let mut peer_stream = self.open_rendezvous_peer_stream(
-            rd,
-            &punch,
-            local_address,
-            udp_lease,
-            connection_strategy,
-            rendezvous_host,
-            rendezvous_port,
-            relay_fallback_port,
-            relay_override_host,
-            server_key,
-            api_token,
-            peer_id,
-            &credentials,
-            rendezvous_secure,
-            RendezvousConnType::DEFAULT_CONN,
-            route_deadline,
-        )?;
-
-        // KeyExchange: 发送自己的公钥，接收对端公钥
-        self.set_connect_state(ConnState::KeyExchanging);
-        let channel_key = self.secure_peer_connection(
-            &mut peer_stream,
-            peer_id,
-            &punch.signed_pk,
-            credentials.server_public_key,
-        )?;
-
-        // An arbitrary hbbs/hbbr -k value authenticates only access.  This is
-        // the official client compatibility fallback when no signing public
-        // key is available: send the empty setup message then keep the peer
-        // channel plain instead of fabricating a successful verification.
-        let crypto = if let Some(key) = channel_key {
-            CryptoChannel::new(peer_stream, &key, &key)
-        } else {
-            CryptoChannel::new_plain(peer_stream)
-        };
-        self.crypto_channel = Some(crypto);
+        let credentials = RendezvousCredentials::new(server_key, shared_access_key);
+        self.crypto_channel = Some(self.legacy_session_channel(
+            rendezvous_host, rendezvous_port, &credentials, api_token, peer_id,
+            RendezvousConnType::DEFAULT_CONN, connection_strategy, route_deadline,
+        )?);
 
         // === Phase 3: Login ===
         self.set_connect_state(ConnState::LoggingIn);
@@ -1418,12 +1383,8 @@ impl RustDeskConnector {
             peer_port
         );
         let canonical_peer_host = net::canonicalize_tcp_host(peer_host, "direct")?;
-        let stream = net::connect_tcp_host_cancellable(
-            &canonical_peer_host,
-            peer_port,
-            "direct",
-            Duration::from_secs(10),
-            self.connect_epoch,
+        let stream = crate::mesh_transport::dial(
+            &canonical_peer_host, peer_port, Duration::from_secs(10),
         )?;
         stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -1478,12 +1439,8 @@ impl RustDeskConnector {
         ));
         self.set_connect_state(ConnState::ConnectingToPeer);
         let canonical_peer_host = net::canonicalize_tcp_host(peer_host, "direct file transfer")?;
-        let peer_stream = net::connect_tcp_host_cancellable(
-            &canonical_peer_host,
-            peer_port,
-            "direct file transfer",
-            Duration::from_secs(10),
-            self.connect_epoch,
+        let peer_stream = crate::mesh_transport::dial(
+            &canonical_peer_host, peer_port, Duration::from_secs(10),
         )?;
         peer_stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         peer_stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -1516,8 +1473,8 @@ impl RustDeskConnector {
         &mut self,
         rendezvous_host: &str,
         rendezvous_port: u16,
-        relay_fallback_port: u16,
-        relay_override_host: Option<&str>,
+        _relay_fallback_port: u16,
+        _relay_override_host: Option<&str>,
         server_key: &str,
         api_token: &str,
         peer_id: &str,
@@ -1527,7 +1484,7 @@ impl RustDeskConnector {
         shared_access_key: bool,
         rendezvous_conn_type: RendezvousConnType,
         connection_strategy: RustDeskConnectionStrategy,
-        nat_config: RustDeskNatTraversalConfig,
+        _nat_config: RustDeskNatTraversalConfig,
         route_deadline: Option<Instant>,
     ) -> io::Result<()> {
         if connection_strategy == RustDeskConnectionStrategy::DirectIp {
@@ -1537,112 +1494,10 @@ impl RustDeskConnector {
             ));
         }
         let credentials = RendezvousCredentials::new(server_key, shared_access_key);
-        let rendezvous_secure =
-            !shared_access_key && !server_key.trim().is_empty() && !api_token.trim().is_empty();
-        crate::set_last_error(format!(
-            "file-transfer rendezvous connecting port={} strategy={:?} conn_type={:?}",
-            rendezvous_port, connection_strategy, rendezvous_conn_type
-        ));
-        self.set_connect_state(ConnState::RendezvousConnecting);
-        let mut rd = RendezvousClient::new_with_connect_epoch(self.connect_epoch);
-        rd.connect_with_timeout(
-            rendezvous_host,
-            rendezvous_port,
-            server_key,
-            rendezvous_secure,
-            route_stage_timeout(
-                route_deadline,
-                Duration::from_secs(10),
-                self.connect_epoch,
-                "file-transfer rendezvous connect",
-            )?,
-        )?;
-
-        let local_address = rd.local_address().ok();
-        let (route_options, udp_lease) = self.prepare_rendezvous_route(
-            rendezvous_host,
-            rendezvous_port,
-            &rd,
-            connection_strategy,
-            nat_config,
-            route_deadline,
-        )?;
-
-        crate::set_last_error(format!(
-            "file-transfer requesting route strategy={:?}",
-            connection_strategy
-        ));
-        self.set_connect_state(ConnState::RequestingRelay);
-        let punch = rd.request_route_with_timeout(
-            peer_id,
-            credentials.access_key,
-            api_token,
-            rendezvous_conn_type,
-            route_options,
-            route_stage_timeout(
-                route_deadline,
-                Duration::from_secs(9),
-                self.connect_epoch,
-                "file-transfer rendezvous route request",
-            )?,
-        )?;
-        crate::set_last_error(format!(
-            "file-transfer route response candidates={} relay_endpoint={} relay_ticket={} signed_pk_len={}",
-            punch.peer_candidates.len(),
-            if punch.relay_server.is_empty() {
-                "absent"
-            } else {
-                "present"
-            },
-            if punch.relay_uuid.is_some() {
-                "present"
-            } else {
-                "absent"
-            },
-            punch.signed_pk.len()
-        ));
-        eprintln!(
-            "[RustDesk-FFI] file-transfer route response strategy={:?} candidates={} relay_endpoint={} relay_ticket={} signed_pk_len={}",
-            connection_strategy,
-            punch.peer_candidates.len(),
-            if punch.relay_server.is_empty() { "absent" } else { "present" },
-            if punch.relay_uuid.is_some() { "present" } else { "absent" },
-            punch.signed_pk.len()
-        );
-
-        let mut peer_stream = self.open_rendezvous_peer_stream(
-            rd,
-            &punch,
-            local_address,
-            udp_lease,
-            connection_strategy,
-            rendezvous_host,
-            rendezvous_port,
-            relay_fallback_port,
-            relay_override_host,
-            server_key,
-            api_token,
-            peer_id,
-            &credentials,
-            rendezvous_secure,
-            rendezvous_conn_type,
-            route_deadline,
-        )?;
-
-        crate::set_last_error("file-transfer key exchanging".to_string());
-        self.set_connect_state(ConnState::KeyExchanging);
-        let channel_key = self.secure_peer_connection(
-            &mut peer_stream,
-            peer_id,
-            &punch.signed_pk,
-            credentials.server_public_key,
-        )?;
-        let crypto = if let Some(key) = channel_key {
-            CryptoChannel::new(peer_stream, &key, &key)
-        } else {
-            CryptoChannel::new_plain(peer_stream)
-        };
-        self.crypto_channel = Some(crypto);
+        self.crypto_channel = Some(self.legacy_session_channel(
+            rendezvous_host, rendezvous_port, &credentials, api_token, peer_id,
+            rendezvous_conn_type, connection_strategy, route_deadline,
+        )?);
 
         crate::set_last_error("file-transfer peer login".to_string());
         self.set_connect_state(ConnState::LoggingIn);
@@ -3167,7 +3022,7 @@ impl RustDeskConnector {
                 let _ = self.send_empty_message(stream);
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("expected peer SignedId, got: {:?}", other),
+                    "expected an authenticated peer SignedId",
                 ));
             }
         };
@@ -3226,7 +3081,8 @@ impl RustDeskConnector {
             return Ok(None);
         };
         if signed_id_pk.is_empty() {
-            return Ok(None);
+            return Err(io::Error::new(ErrorKind::PermissionDenied,
+                "RustDesk peer signing key is missing; refusing an unsigned session"));
         }
         let supplied_key = crypto::normalized_server_public_key(server_key).ok_or_else(|| {
             io::Error::new(
@@ -6908,6 +6764,71 @@ mod tests {
     }
 
     #[test]
+    fn tailnet_id_routes_desktop_and_files_only_to_an_authorized_tcp_peer() {
+        use crate::protocol::rendezvous_proto::{PunchHoleResponse, RelayResponse};
+
+        for (conn_type, relay_only) in [
+            (RendezvousConnType::DEFAULT_CONN, false),
+            (RendezvousConnType::FILE_TRANSFER, false),
+            (RendezvousConnType::DEFAULT_CONN, true),
+        ] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            crate::mesh_transport::authorize_mock_peer(port);
+            let fixture = thread::spawn(move || {
+                let (mut control, _) = listener.accept().unwrap();
+                control.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let data = wire::read_frame(&mut control).unwrap();
+                let request = RendezvousMessage::parse_from_bytes(&data).unwrap();
+                let Some(RendezvousMessage_oneof_union::punch_hole_request(req)) = request.union else {
+                    panic!("expected ID lookup");
+                };
+                assert_eq!(req.get_conn_type(), conn_type);
+                assert_eq!(req.get_id(), "fixture-peer");
+                assert!(!req.get_force_relay());
+                let mut response = RendezvousMessage::new();
+                response.union = Some(if relay_only {
+                    let mut relay = RelayResponse::new();
+                    relay.set_relay_server(format!("127.0.0.1:{port}"));
+                    relay.set_uuid("fixture-ticket".to_string());
+                    RendezvousMessage_oneof_union::relay_response(relay)
+                } else {
+                    let mut punch = PunchHoleResponse::new();
+                    let ip = u32::from_le_bytes([127, 0, 0, 1]) as u128;
+                    punch.set_socket_addr(((ip << 49) | u128::from(port)).to_le_bytes().to_vec());
+                    RendezvousMessage_oneof_union::punch_hole_response(punch)
+                });
+                wire::write_frame(&mut control, &response.write_to_bytes().unwrap()).unwrap();
+                drop(control);
+                if !relay_only {
+                    let (mut peer, _) = listener.accept().unwrap();
+                    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    assert!(wire::read_frame(&mut peer).unwrap().is_empty());
+                    assert_eq!(wire::read_frame(&mut peer).unwrap(), b"fixture application data");
+                    wire::write_frame(&mut peer, b"ack").unwrap();
+                }
+            });
+            let reservation = crate::ConnectEpochReservation::new(0x71090014);
+            let mut connector = RustDeskConnector::new_with_connection_id(0x71090014, reservation.epoch());
+            let strategy = RustDeskConnectionStrategy::TailnetPeer;
+            let channel = connector.legacy_session_channel(
+                "127.0.0.1", port, &RendezvousCredentials::new("fixture", true),
+                "", "fixture-peer", conn_type, strategy, route_deadline_for_strategy(strategy),
+            );
+            if relay_only {
+                let err = channel.err().expect("hbbr alone cannot prove the final peer");
+                assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+            } else {
+                let mut channel = channel.unwrap();
+                channel.send(b"fixture application data").unwrap();
+                assert_eq!(channel.recv().unwrap(), b"ack");
+            }
+            fixture.join().unwrap();
+            crate::mesh_transport::authorize_mock_peer(0);
+        }
+    }
+
+    #[test]
     fn auto_route_deadline_is_shared_and_cancellation_preempts_it() {
         let session_id = 90_041;
         let epoch = crate::begin_connect_epoch(session_id);
@@ -7244,6 +7165,7 @@ mod tests {
             is_local: true,
         };
         let credentials = RendezvousCredentials::new("", false);
+        crate::mesh_transport::authorize_mock_peer(relay_address.port());
         let stream = connector
             .open_rendezvous_peer_stream(
                 RendezvousClient::new_with_connect_epoch(epoch),
@@ -7278,6 +7200,15 @@ mod tests {
     #[test]
     fn file_transfer_route_direct_failure_falls_back_to_relay() {
         assert_direct_failure_falls_back_to_relay(RendezvousConnType::FILE_TRANSFER);
+    }
+
+    #[test]
+    fn signed_modes_require_peer_signature() {
+        let connector = RustDeskConnector::new();
+        for server in ["", crate::crypto::RUSTDESK_SERVER_PUBLIC_KEY] {
+            let result = connector.decode_signed_peer_pk("peer", &[], Some(server));
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        }
     }
 
     #[test]
@@ -8600,6 +8531,7 @@ mod tests {
             .local_addr()
             .expect("listener address missing")
             .port();
+        crate::mesh_transport::authorize_mock_peer(port);
         let accept_thread = thread::spawn(move || {
             let _ = listener
                 .accept()
@@ -8624,6 +8556,7 @@ mod tests {
             .local_addr()
             .expect("listener address missing")
             .port();
+        crate::mesh_transport::authorize_mock_peer(port);
         let accept_thread = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("direct connection missing");
             let mut hash = Hash::new();
@@ -9949,6 +9882,7 @@ mod tests {
             wire::write_frame(&mut stream, &response_message.write_to_bytes().unwrap()).unwrap();
         });
 
+        crate::mesh_transport::authorize_mock_peer(port);
         let reservation = crate::ConnectEpochReservation::new(0x71090012);
         RustDeskConnector::new_with_connection_id(0x71090012, reservation.epoch())
             .connect_file_transfer_direct("127.0.0.1", port, "", r"C:\Users\Public\Documents")

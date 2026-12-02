@@ -29,6 +29,7 @@ import {
   classifyCryptoEnvelope,
   cryptoEnvelopeIsProtected
 } from './CryptoEnvelopePolicy';
+import { vaultKdfIterations } from './BackupCryptoContractPolicy';
 import { masterPasswordValueAcceptable } from './MasterPasswordPolicy';
 
 const TAG = 'DataCrypto';
@@ -345,17 +346,13 @@ export class DataCrypto {
         return false;
       }
 
+      const iterations: number = vaultKdfIterations(params['kdfIterations'] || '');
+      if (iterations === 0 || params['salt'].length > 128 || params['verifier'].length > 128) { return false; }
       // 2. 解码
       const salt = this.base64Decode(params['salt'] as string);
       const storedVerifier = this.base64Decode(params['verifier'] as string);
 
       // 3. PBKDF2 派生候选 DEK
-      const storedIterations: number =
-        Number(params['kdfIterations'] || '');
-      const iterations: number =
-        Number.isFinite(storedIterations) && storedIterations >= 100000
-          ? Math.floor(storedIterations)
-          : this.LEGACY_PBKDF2_ITERATIONS;
       candidateDek = await this.deriveKey(password, salt, iterations);
       if (!this.cryptoOperationIsCurrent(operationGeneration, operationLease)) {
         return false;
@@ -897,7 +894,7 @@ export class DataCrypto {
         keySize: this.KEY_SIZE
       };
       const kdf = cryptoFramework.createKdf('PBKDF2|SHA256');
-      const secret = kdf.generateSecretSync(spec);
+      const secret = await kdf.generateSecret(spec);
       return new Uint8Array(secret.data);
     } catch (err) {
       hilog.error(DOMAIN, TAG, "[deriveKey] PBKDF2失败: " + DataCrypto.errDetail(err));

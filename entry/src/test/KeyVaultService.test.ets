@@ -361,6 +361,19 @@ export default function keyVaultServiceTest() {
       expect(srv.getTotpEntry('any-id') === undefined).assertTrue();
     });
 
+    it('requires_explicit_authorization_to_use_a_locked_key', 0, () => {
+      const key = makeSshKey('lock-for-operation', SshKeyType.ED25519);
+      key.locked = true;
+      srv.addSshKey(key);
+      expect(srv.getUnlockedSshKey(key.id) === undefined).assertTrue();
+      key.locked = false;
+      srv.updateSshKey(key);
+      expect(srv.getUnlockedSshKey(key.id)?.id).assertEqual(key.id);
+      key.locked = true;
+      srv.updateSshKey(key);
+      expect(srv.getUnlockedSshKey(key.id) === undefined).assertTrue();
+    });
+
     it('locked_field_should_serialize_correctly', 0, () => {
       const key = makeSshKey('locked_key', SshKeyType.RSA);
       key.locked = true;

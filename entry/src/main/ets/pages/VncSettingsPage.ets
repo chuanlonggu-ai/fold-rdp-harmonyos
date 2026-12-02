@@ -333,7 +333,7 @@ export struct VncSettingsPage {
             ? 'VNC 密码和网关令牌会以绑定上下文的 AES-GCM 密文进入 vncrecordv2。新设备仍需重新确认 trust。'
             : DataCrypto.getInstance().isSetupComplete()
               ? '应用加密已锁定。现有 AES-GCM 密文会保留并等待解锁；未解锁时不会覆盖云端。新密码可关闭“记住密码”后临时使用。'
-              : '应用加密未启用。明确选择记住密码的 VNC 凭据可能以未加密形式进入 vncrecordv2；请确认风险。')
+              : '应用加密未启用。请先设置主密码再保存 VNC 凭据。')
           : '只同步 VNC 证书候选和元数据，不同步本机 confirmation marker；新设备仍须人工确认。',
         buttons: [{ text: '取消', color: this.pal().text2 }, { text: '确认开启', color: this.accentColor }]
       }).then((result: Object): void => {
@@ -399,14 +399,7 @@ export struct VncSettingsPage {
     };
     const crypto: DataCrypto = DataCrypto.getInstance();
     if (this.hostPassword.length > 0 && this.hostRememberPassword && !crypto.isSetupComplete()) {
-      promptAction.showDialog({
-        title: '确认保存未加密密码',
-        message: '应用加密未启用。打开“记住密码”会把 VNC 密码以未加密形式保存；关闭此选项即可仅临时连接。',
-        buttons: [{ text: '取消', color: this.pal().text2 }, { text: '确认保存', color: this.pal().danger }]
-      }).then((dialog: Object): void => {
-        const values: Record<string, number> = dialog as Record<string, number>;
-        if (values['index'] === 1) { saveWithPlaintextConsent(true); }
-      });
+      this.errorMessage = '请先在设置中启用端到端加密，或关闭“记住密码”';
       return;
     }
     if (this.hostPassword.length > 0 && this.hostRememberPassword &&
@@ -445,14 +438,7 @@ export struct VncSettingsPage {
     };
     const crypto: DataCrypto = DataCrypto.getInstance();
     if (this.gatewayToken.length > 0 && !crypto.isSetupComplete()) {
-      promptAction.showDialog({
-        title: '确认保存未加密令牌',
-        message: '应用加密未启用。Gateway 令牌将以未加密形式保存；也可以留空，仅保存端点。',
-        buttons: [{ text: '取消', color: this.pal().text2 }, { text: '确认保存', color: this.pal().danger }]
-      }).then((dialog: Object): void => {
-        const values: Record<string, number> = dialog as Record<string, number>;
-        if (values['index'] === 1) { void saveWithPlaintextConsent(true); }
-      });
+      this.errorMessage = '请先启用端到端加密再保存网关令牌，或只保存端点';
       return;
     }
     if (this.gatewayToken.length > 0 && crypto.isSetupComplete() && !crypto.isReady()) {
@@ -773,18 +759,14 @@ export struct VncSettingsPage {
         (value: boolean): void => { this.clipboardEnabled = value; })
       Text('安全策略').fontSize(12).fontColor(this.pal().text3).margin({ top: 5, bottom: 6 })
       Row() {
-        Button('仅安全').layoutWeight(1).height(34).fontSize(12).borderRadius(8)
+        Button('仅 TLS').layoutWeight(1).height(34).fontSize(12).borderRadius(8)
           .backgroundColor(this.securityPolicy === 'secure_only' ? this.accentColor : this.pal().surface)
           .fontColor(this.securityPolicy === 'secure_only' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
           .onClick((): void => { this.securityPolicy = 'secure_only'; })
-        Button('可信网络').layoutWeight(1).height(34).fontSize(12).margin({ left: 6 }).borderRadius(8)
-          .backgroundColor(this.securityPolicy === 'trusted_network' ? this.accentColor : this.pal().surface)
-          .fontColor(this.securityPolicy === 'trusted_network' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
+        Button('TLS 或BackToPC').layoutWeight(1).height(34).fontSize(12).margin({ left: 6 }).borderRadius(8)
+          .backgroundColor(this.securityPolicy !== 'secure_only' ? this.accentColor : this.pal().surface)
+          .fontColor(this.securityPolicy !== 'secure_only' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
           .onClick((): void => { this.securityPolicy = 'trusted_network'; })
-        Button('允许明文').layoutWeight(1).height(34).fontSize(12).margin({ left: 6 }).borderRadius(8)
-          .backgroundColor(this.securityPolicy === 'allow_plaintext' ? this.pal().danger : this.pal().surface)
-          .fontColor(this.securityPolicy === 'allow_plaintext' ? Color.White : this.pal().text2)
-          .onClick((): void => { this.securityPolicy = 'allow_plaintext'; })
       }.width('100%')
       Button('保存 VNC 设置').width('100%').height(42).margin({ top: 14 }).borderRadius(10)
         .backgroundColor(this.accentColor).fontColor(appUiOnAccentText(this.accentColor)).onClick((): void => { this.saveSettings(); })

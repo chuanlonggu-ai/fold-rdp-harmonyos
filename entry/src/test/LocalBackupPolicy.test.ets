@@ -1,4 +1,6 @@
 import { describe, it, expect } from '@ohos/hypium';
+import { PortableBackupData, portableEnvelopeHasValidFrame, portableHostLockWouldWeaken,
+  preparePortableSecrets } from '../main/ets/services/BackupManifestV3';
 import { CLOUD_SYNC_TABLES } from '../main/ets/services/CloudSyncPolicy';
 import {
   adaptLocalBackupDocumentForRestore,
@@ -115,6 +117,49 @@ function portableVncHostRow(
 
 export default function localBackupPolicyTest(): void {
   describe('LocalBackupPolicy', (): void => {
+    it('protects_all_representations_before_serializing_or_merging', 0, (): void => {
+      const display: string = JSON.stringify({ _remoteDeskExtensionV1: { password: 'test-legacy-password' } });
+      const data: PortableBackupData = {
+        tables: {
+          remotehosts: [{ id: 'h', passward: 'test-legacy-password', displayconfig: display }],
+          rdpcredentials: [{ id: 'r', password: 'test-legacy-password' }],
+          rustdeskrelays: [{ id: 's', accountsjson: '[{"id":"a","password":"test-legacy-password"}]' }],
+          sshkeys: [{ id: 'k', privatekey: 'test-legacy-password' }],
+          totpentries: [{ id: 't', secret: 'test-legacy-password' }],
+          vncrecordv2: [{ ciphertext: 'test-legacy-password' }]
+        },
+        extensions: [{ tablename: 'remotehosts', recordid: 'h', payload: JSON.stringify({
+          sshproxypassword: 'test-legacy-password', localdisplayconfig: display }) },
+          { tablename: 'rdprestrictedadminsecrets', recordid: 'r',
+            payload: '{"hash":"test-legacy-password","binding":"test-legacy-password"}' }],
+        localTables: { vnclocalrecords: [{ ciphertext: 'test-legacy-password' }] }
+      };
+      const redacted: LocalBackupDocument = createLocalBackupDocument(
+        data.tables, 100, 'test', data.extensions, {}, 'owner', 3, true, 'redacted');
+      expect(JSON.stringify(redacted).indexOf('test-legacy-password')).assertEqual(-1);
+      const seen: string[] = [];
+      preparePortableSecrets(data, (table: string, id: string, field: string, value: string): string => {
+        expect(value).assertEqual('test-legacy-password');
+        seen.push(table + '/' + id + '/' + field);
+        return 'protected-test-field';
+      }, (entry: Record<string, string>): void => { entry['ciphertext'] = 'protected-test-vnc'; });
+      expect(JSON.stringify(data).indexOf('test-legacy-password')).assertEqual(-1);
+      expect(seen.length).assertEqual(10);
+      expect(seen.indexOf('rustdeskrelays/s/accounts/a/password') >= 0).assertTrue();
+      expect(seen.indexOf('localextensions/remotehosts/h/sshproxypassword') >= 0).assertTrue();
+      expect(portableEnvelopeHasValidFrame('1:visible:visible')).assertFalse();
+      expect(portableEnvelopeHasValidFrame('3:invalid:iv:body')).assertFalse();
+    });
+
+    it('preserves_existing_portable_host_lock_requirements', 0, (): void => {
+      const locked: string = '{"locked":true,"lockType":3}';
+      expect(portableHostLockWouldWeaken('host', locked, 'host', '{}')).assertTrue();
+      expect(portableHostLockWouldWeaken('host', locked, 'host', '{"locked":true,"lockType":1}')).assertTrue();
+      expect(portableHostLockWouldWeaken('host', locked, 'trust', '{}')).assertTrue();
+      expect(portableHostLockWouldWeaken('host', locked, 'host', locked)).assertFalse();
+      expect(portableHostLockWouldWeaken('host', '{}', 'host', locked)).assertFalse();
+    });
+
     it('hashes_empty_text_with_the_standard_digest_on_compatibility_platforms',
       0, (): void => {
         expect(localBackupSha256('')).assertEqual(

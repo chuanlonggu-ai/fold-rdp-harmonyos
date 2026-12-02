@@ -36,10 +36,14 @@ add_custom_target(remotedesk_build_identity ALL
 
 # -- 通用工具 --
 set(COMMON_SOURCES
+    common/fold_mesh_dial.cpp
+    common/fold_mesh_napi.cpp
     common/endpoint_address_policy.cpp
     common/happy_eyeballs_connector.cpp
     common/local_name_resolver.cpp
     common/local_name_resolver_napi.cpp
+    rustdesk/pro_mesh_http.cpp
+    rustdesk/pro_mesh_http_napi.cpp
     common/network_generation_fence.cpp
     common/safe_log.cpp
     common/stderr_hilog_bridge.cpp
@@ -298,6 +302,11 @@ option(RDP_BUILD_CALLBACK_TESTS "Build OHOS production callback-entry barrier te
 option(MOONLIGHT_BUILD_PLATFORM_PROBE
     "Build the standalone Moonlight API/ABI compile-link probe" OFF)
 if(RDP_BUILD_TESTS)
+    add_executable(rustdesk_pro_mesh_http_tests
+        test/pro_mesh_http_test.cpp
+        rustdesk/pro_mesh_http.cpp
+        ${MOONLIGHT_HTTP_RESPONSE_FRAMING_SOURCE})
+    target_compile_features(rustdesk_pro_mesh_http_tests PRIVATE cxx_std_17)
     # Compile the actual VNC transport and RFB engine into the host test
     # target as a link/ABI gate. Wire-level decisions are additionally
     # exercised through the pure protocol helpers, but this prevents the
@@ -425,6 +434,7 @@ if(RDP_BUILD_TESTS)
         test/moonlight_product_input_runtime_test.cpp
         test/vnc_des_test.cpp
         test/vnc_cursor_protocol_test.cpp
+        test/fold_mesh_dial_test.cpp
         test/vnc_transport_policy_test.cpp
         test/vnc_certificate_probe_test.cpp
         test/vnc_network_recovery_policy_test.cpp
@@ -488,6 +498,7 @@ if(RDP_BUILD_TESTS)
         vnc/vnc_cursor_protocol.cpp
         vnc/vnc_rfb_protocol.cpp
         vnc/vnc_certificate_probe.cpp
+        common/fold_mesh_dial.cpp
         vnc/vnc_transport.cpp
         vnc/vnc_rfb_engine.cpp
         vnc/vnc_adapter.cpp
@@ -562,7 +573,7 @@ set(OPENSSL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../libs/openssl/install)
 set(LIBSSH2_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../../libs/libssh2/install)
 
 include_directories(
-    ${OPENSSL_DIR}/include
+    ${OPENSSL_DIR}/${OHOS_ARCH}/include
     ${LIBSSH2_DIR}/include
 )
 
@@ -665,7 +676,7 @@ add_library(remotedesk_moonlight_secure_identity STATIC
 target_compile_features(remotedesk_moonlight_secure_identity PRIVATE cxx_std_17)
 target_include_directories(remotedesk_moonlight_secure_identity PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${OPENSSL_DIR}/include
+    ${OPENSSL_DIR}/${OHOS_ARCH}/include
 )
 target_compile_options(remotedesk_moonlight_secure_identity PRIVATE
     -fvisibility=hidden
@@ -683,7 +694,7 @@ add_library(remotedesk_moonlight_pairing STATIC ${MOONLIGHT_PAIRING_SOURCE})
 target_compile_features(remotedesk_moonlight_pairing PRIVATE cxx_std_17)
 target_include_directories(remotedesk_moonlight_pairing PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${OPENSSL_DIR}/include
+    ${OPENSSL_DIR}/${OHOS_ARCH}/include
 )
 target_compile_options(remotedesk_moonlight_pairing PRIVATE
     -fvisibility=hidden
@@ -705,7 +716,7 @@ add_library(remotedesk_moonlight_host_control STATIC ${MOONLIGHT_HOST_CONTROL_SO
 target_compile_features(remotedesk_moonlight_host_control PRIVATE cxx_std_17)
 target_include_directories(remotedesk_moonlight_host_control PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${OPENSSL_DIR}/include
+    ${OPENSSL_DIR}/${OHOS_ARCH}/include
 )
 target_compile_options(remotedesk_moonlight_host_control PRIVATE
     -fvisibility=hidden
@@ -731,7 +742,7 @@ add_library(remotedesk_moonlight_bridge STATIC
 target_compile_features(remotedesk_moonlight_bridge PRIVATE cxx_std_17)
 target_include_directories(remotedesk_moonlight_bridge PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${OPENSSL_DIR}/include
+    ${OPENSSL_DIR}/${OHOS_ARCH}/include
 )
 target_link_libraries(remotedesk_moonlight_bridge PRIVATE
     remotedesk_moonlight_host_control
@@ -1100,6 +1111,8 @@ target_link_libraries(remotedesk_moonlight_bridge PRIVATE
 
 # 定义共享库目标
 add_library(rdpnapi SHARED ${ALL_SOURCES})
+target_sources(rdpnapi PRIVATE moonlight/runtime/MoonlightSecureSdp.c)
+target_link_options(rdpnapi PRIVATE "-Wl,--wrap=getSdpPayloadForStreamConfig")
 add_dependencies(rdpnapi remotedesk_build_identity)
 target_include_directories(rdpnapi PRIVATE
     "${REMOTEDESK_BUILD_IDENTITY_DIR}"
@@ -1286,7 +1299,7 @@ if(MOONLIGHT_BUILD_PLATFORM_PROBE)
     )
     target_compile_features(moonlight_platform_link_probe PRIVATE cxx_std_17)
     target_include_directories(moonlight_platform_link_probe PRIVATE
-        ${OPENSSL_DIR}/include
+        ${OPENSSL_DIR}/${OHOS_ARCH}/include
     )
     target_link_libraries(moonlight_platform_link_probe PRIVATE
         remotedesk_moonlight_secure_identity

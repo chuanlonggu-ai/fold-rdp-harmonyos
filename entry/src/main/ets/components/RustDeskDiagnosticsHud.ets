@@ -168,6 +168,7 @@ export struct RustDeskDiagnosticsHud {
   }
 
   private connectionPathLabel(): string {
+    if (this.diagnostics.connectionPath === 'tailnet_peer') { return 'BackToPC加密通道'; }
     if (this.diagnostics.connectionPath === 'direct') { return 'TCP 直连'; }
     if (this.diagnostics.connectionPath === 'repeater') { return 'UltraVNC Repeater'; }
     if (this.diagnostics.connectionPath === 'relay') { return 'RustDesk 中继'; }

@@ -51,7 +51,8 @@ std::optional<MoonlightStreamConfigResult> conservativeOffer(
     const auto serverCodecBit = moonlightServerCodecBit(request.codec);
     const auto maximumLuma = request.codec == MoonlightStreamCodec::H264 ?
         stage.serverInfo.maxLumaPixelsH264 : stage.serverInfo.maxLumaPixelsHevc;
-    if (width < kMinimumWidth || width > kMaximumWidth ||
+    if (stage.rtspSessionUrl.compare(0, 10U, "rtspenc://") != 0 ||
+        width < kMinimumWidth || width > kMaximumWidth ||
         height < kMinimumHeight || height > kMaximumHeight ||
         (width % 2U) != 0U || (height % 2U) != 0U ||
         fps < kMinimumFps || fps > kMaximumFps ||
@@ -118,12 +119,9 @@ std::optional<MoonlightStreamConfigResult> conservativeOffer(
             MoonlightStreamAudioLayout::Disabled;
         offer.playAudioOnHost = request.playAudioOnHost;
         offer.highQualityAudioCandidate = false;
-        offer.encryptionPolicy = request.encryptionPolicy;
-        offer.requiredEncryptionStreams = MoonlightStreamEncryptNone;
-        offer.candidateEncryptionStreams = request.encryptionPolicy ==
-                MoonlightStreamEncryptionPolicy::Compatible ?
-            MoonlightStreamEncryptNone :
-            MoonlightStreamEncryptAudio | MoonlightStreamEncryptVideo;
+        offer.encryptionPolicy = MoonlightStreamEncryptionPolicy::Required;
+        offer.requiredEncryptionStreams = MoonlightStreamEncryptAudio | MoonlightStreamEncryptVideo;
+        offer.candidateEncryptionStreams = offer.requiredEncryptionStreams;
         offer.remoteInputEncryptionRequired = true;
         result.offer = offer;
 

@@ -826,10 +826,7 @@ export struct MoonlightSettingsSurface {
 
   private networkPreview(): string {
     const reconnect: string = this.settings.network.autoReconnect ? '自动重连' : '不重连';
-    let encryption: string = '自动加密';
-    if (this.settings.network.streamEncryption === 'compatible') { encryption = '兼容加密'; }
-    else if (this.settings.network.streamEncryption === 'required') { encryption = '强制加密'; }
-    return reconnect + ' · ' + encryption;
+    return reconnect + ' · 强制加密';
   }
 
   private bitratePreview(): string {
@@ -1363,12 +1360,8 @@ export struct MoonlightSettingsSurface {
       .border({ width: 0.5, color: this.pal().cardBorder }).margin({ bottom: 12 })
     Column() {
       this.cardTitle('安全')
-      Text('串流加密').fontSize(this.modern() ? 12 : 11).fontColor(this.modern() ? this.pal().text2 : this.pal().text3).margin({ bottom: 7 })
-      this.choice2('自动协商', '兼容旧主机',
-        this.settings.network.streamEncryption === 'compatible' ? 'compatible' : 'auto',
-        'auto', 'compatible', (value: string): void => {
-          this.update((next: MoonlightSettings): void => { next.network.streamEncryption = value as 'auto'; });
-        })
+      Text('画面、音频和控制均须加密。请在 Sunshine 主机上启用串流加密。')
+        .fontSize(13).fontColor(this.pal().text2).margin({ bottom: 7 })
       Divider().color(this.pal().divider)
       this.toggleRow('允许旧 SHA-1', '高风险兼容项，默认关闭', this.settings.network.allowLegacySha1,
         (value: boolean): void => { this.update((next: MoonlightSettings): void => { next.network.allowLegacySha1 = value; }); })

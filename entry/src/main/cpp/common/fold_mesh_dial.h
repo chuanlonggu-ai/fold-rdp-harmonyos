@@ -1,0 +1,24 @@
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Worker threads only. The caller owns the blocking connected stream fd. */
+int fold_mesh_dial(const char* host, uint16_t port, uint32_t timeout_ms);
+
+#ifdef __cplusplus
+}
+
+#include <functional>
+#include <string>
+
+namespace FoldMesh {
+using Publisher = std::function<bool(const std::string&, const std::string&, uint16_t, uint32_t)>;
+void SetPublisher(Publisher publish);
+void Complete(const std::string& id, uint16_t port, const std::string& client, const std::string& server);
+int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::function<bool()>& cancelled);
+}
+#endif

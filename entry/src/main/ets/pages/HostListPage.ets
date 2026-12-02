@@ -1,5 +1,5 @@
 import { SEARCH_CAPSULE_HEIGHT, SEARCH_CAPSULE_RADIUS, SEARCH_CAPSULE_TEXT, searchGlassShadow, searchGlassSheen } from '../common/SearchBarSurface';
-import { RDP_CERTIFICATE_BYPASS, RDP_CERTIFICATE_CANCEL, RDP_CERTIFICATE_CONTINUE_ONCE, RDP_CERTIFICATE_TRUST, recordRdpCertificateDecision } from '../services/RdpDiagnosticEvents';
+import { RDP_CERTIFICATE_CANCEL, RDP_CERTIFICATE_CONTINUE_ONCE, RDP_CERTIFICATE_TRUST, recordRdpCertificateDecision } from '../services/RdpDiagnosticEvents';
 import { settingsUsageGuidePages } from '../services/GuideContentRegistry';
 import { SshSkinSettingsPanel } from '../components/ssh/skin/SshSkinSettingsPanel';
 import { SshAddBasicFields } from '../common/SshAddBasicFields';
@@ -314,7 +314,7 @@ import {
   rdpRememberedStandardSecurityApplies,
   rdpCertificatePreflightAllowsRealConnection,
   rdpCertificatePreflightSkipAllowed,
-  rdpCertificatePreflightBypassHintAllowed,
+  rdpShouldUseLiveCertificateCheck,
   rdpCertificateRoutePreflightAllowsRealConnection,
   rdpCertificateValidityState,
   rdpCertificateRiskSummary,
@@ -7855,12 +7855,23 @@ struct HostListPage {
     const targetServerName: string = host.customHostname.trim() !== ''
       ? host.customHostname : host.host;
     this.rdpCertificateProgress = '正在连接并读取证书';
+    const startedAt: number = Date.now();
     let info: RdpCertificateInfo = await this.loader.probeRdpCertificateAsync(
       host.host,
       host.port,
       targetServerName
     );
     const endpointMode: string = this.rdpCertificateRouteMode(host);
+    // A peer can close the first TLS connection before returning a certificate.
+    // Recover its identity without credentials before trying a strict live login.
+    if (generation > 0 && probeIsCurrent() && !info.ok &&
+      info.preflightStatus === 'inconclusive' && (info.riskFlags || []).includes('TLS_PROBE_RESET') &&
+      Date.now() - startedAt < 3000 && rdpCertificatePreflightSkipAllowed(true, endpointMode)) {
+      this.rdpCertificateProgress = '握手中断，正在重新读取主机证书';
+      const retryHost: string = normalizeRdpDnsCandidate(info.connectedAddress ?? '') || host.host;
+      info = await this.loader.probeRdpCertificateAsync(retryHost, host.port, targetServerName);
+      if (!probeIsCurrent()) { return { info, transportHost: '' }; }
+    }
     if (!rdpDnsFallbackShouldEnumerate(host.host, endpointMode)) {
       return { info, transportHost: '' };
     }
@@ -8208,35 +8219,6 @@ struct HostListPage {
       liveHost !== undefined && rdpRouteIdentity(liveHost) === expectedRoute;
   }
 
-  private rdpCertificateBypassHintVisible(): boolean {
-    const host: RemoteHost | undefined = this.getRdpCertificateHost();
-    const result: RdpPreflightResult | null = this.rdpCertificateRouteResult;
-    return host !== undefined && result !== null &&
-      rdpCertificatePreflightBypassHintAllowed(
-        this.rdpSkipCertificatePreflight,
-        this.rdpCertificateRouteMode(host),
-        result.preflightStatus,
-        result.errorCode,
-        result.targetCertificate.present);
-  }
-
-  private doRdpCertificatePreflightBypassOnce(): void {
-    const host: RemoteHost | undefined = this.getRdpCertificateHost();
-    const result: RdpPreflightResult | null = this.rdpCertificateRouteResult;
-    if (host === undefined || result === null || !this.rdpCertificateBypassHintVisible()) {
-      return;
-    }
-    recordRdpCertificateDecision(RDP_CERTIFICATE_BYPASS);
-    if (!this.rdpCertificateResultMatchesLiveRoute(host, result)) {
-      this.rejectStaleRdpCertificateResult();
-      return;
-    }
-    // Skip only this independent probe. The route is still bound to the
-    // current host/attempt and RemoteDesktop keeps the live certificate
-    // callback enabled for the actual FreeRDP handshake.
-    this.doRdpCertificateRoute(host, undefined, false, true);
-  }
-
   private rdpGatewayConfirmationPending(result: RdpPreflightResult | null =
     this.rdpCertificateRouteResult): boolean {
     return result !== null && result.ok && result.requiresUserDecision &&
@@ -8431,6 +8413,14 @@ struct HostListPage {
         // may prevent the user from handing the route to real FreeRDP.
         const advisory: boolean = rdpCertificateRoutePreflightAllowsRealConnection(
           routeResult.preflightStatus, routeResult.errorCode, routeResult.riskFlags || []);
+        // No identity to approve here. Let the live connection enforce the pin or
+        // validate the chain, name and validity before sending credentials.
+        const risks = rdpCertificateEffectiveRiskFlags(routeResult.targetRiskFlags, routeResult.riskFlags);
+        if (rdpShouldUseLiveCertificateCheck(routeResult.endpointMode,
+          routeResult.targetCertificate.present, advisory, risks)) {
+          this.doRdpCertificateRoute(host, undefined, false, true);
+          return;
+        }
         if (!advisory) {
           this.rdpCertificateInfo = info.ok ? info : null;
           this.rdpCertificateState = RdpCertificatePreflightState.ERROR;
@@ -9048,9 +9038,6 @@ struct HostListPage {
         params['rdpCertificateAllowTimeAnomalyOnce'] =
           targetRiskFlags.indexOf('CERTIFICATE_TIME_INVALID') >= 0 ||
           targetRiskFlags.indexOf('CERTIFICATE_METADATA_UNAVAILABLE') >= 0;
-        params['rdpCertificateAllowUnpinnedOnce'] = userApprovedAdvisory &&
-          targetRiskFlags.indexOf(
-            'CERTIFICATE_METADATA_UNAVAILABLE') >= 0;
       } else if (userApprovedAdvisory && preflightAllowsRealConnection &&
         !standardSecurityRisk) {
         params['rdpCertificateAllowUnpinnedOnce'] = true;
@@ -9062,9 +9049,6 @@ struct HostListPage {
         params['rdpGatewayCertificateAllowTimeAnomalyOnce'] =
           gatewayRiskFlags.indexOf('CERTIFICATE_TIME_INVALID') >= 0 ||
           gatewayRiskFlags.indexOf('CERTIFICATE_METADATA_UNAVAILABLE') >= 0;
-        params['rdpGatewayCertificateAllowUnpinnedOnce'] = userApprovedAdvisory &&
-          gatewayRiskFlags.indexOf(
-            'CERTIFICATE_METADATA_UNAVAILABLE') >= 0;
       } else if (userApprovedAdvisory && preflightAllowsRealConnection &&
         diagnosticResult.endpointMode === 'microsoft_rd_gateway') {
         params['rdpGatewayCertificateAllowUnpinnedOnce'] = true;
@@ -9693,17 +9677,7 @@ struct HostListPage {
       return;
     }
     if (this.vncCredentialRememberPassword && !crypto.isSetupComplete()) {
-      promptAction.showDialog({
-        title: '确认保存未加密密码',
-        message: '应用加密未启用。记住此密码会以未加密形式保存；也可以关闭后仅本次使用。',
-        buttons: [{ text: '取消', color: this.pal().text2 },
-          { text: '确认保存', color: this.pal().danger }]
-      }).then((dialog: Object): void => {
-        const values: Record<string, number> = dialog as Record<string, number>;
-        if (values['index'] === 1) {
-          this.finishVncCredentialPreflight(this.vncCredentialPassword, true, true);
-        }
-      });
+      this.vncCredentialError = '请先在设置中启用端到端加密，或关闭“记住密码”仅本次连接';
       return;
     }
     this.finishVncCredentialPreflight(
@@ -9969,7 +9943,7 @@ struct HostListPage {
     let keyData: string = '';
     let encryptedHint: boolean = false;
     if (host.sshProxyKeyId !== '') {
-      const ref = KeyVaultService.getInstance().getSshKey(host.sshProxyKeyId);
+      const ref = KeyVaultService.getInstance().getUnlockedSshKey(host.sshProxyKeyId);
       if (ref) {
         keyData = ref.privateKey;
         encryptedHint = ref.privateKeyEncrypted;
@@ -9984,10 +9958,10 @@ struct HostListPage {
   }
 
   private resolveSshKeyMaterial(host: RemoteHost): SshKeyMaterial {
-    let keyData = host.sshKeyData;
+    let keyData = host.sshKeyId === '' ? host.sshKeyData : '';
     let encryptedHint = false;
     if (host.sshKeyId !== '') {
-      const ref = KeyVaultService.getInstance().getSshKey(host.sshKeyId);
+      const ref = KeyVaultService.getInstance().getUnlockedSshKey(host.sshKeyId);
       if (ref) {
         keyData = ref.privateKey;
         encryptedHint = ref.privateKeyEncrypted;
@@ -16015,6 +15989,29 @@ struct HostListPage {
     return '100%';
   }
 
+  @Builder hostSearchInput() {
+    TextInput({ placeholder: '搜索主机...', text: this.searchText })
+      .backgroundColor(Color.Transparent).height(40).fontSize(SEARCH_CAPSULE_TEXT)
+      .placeholderFont({ size: SEARCH_CAPSULE_TEXT })
+      .fontColor(this.pal().text).placeholderColor(this.pal().text3)
+      .fontFamily(this.font()).layoutWeight(1)
+      .editMenuOptions({
+        onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => {
+          if (!this.isDesktopDevice) { return items; }
+          const action: TextMenuItem = this.searchText.length > 0
+            ? { content: '清除搜索', id: TextMenuItemId.of('host-search-clear') }
+            : { content: '添加主机', id: TextMenuItemId.of('host-search-add') };
+          return items.concat([action]);
+        },
+        onMenuItemClick: (item: TextMenuItem): boolean => {
+          if (item.id.equals(TextMenuItemId.of('host-search-clear'))) { this.onSearchChange(''); return true; }
+          if (item.id.equals(TextMenuItemId.of('host-search-add'))) { this.onFabAddClick(); return true; }
+          return false;
+        }
+      })
+      .onChange((v: string) => { this.onSearchChange(v); })
+  }
+
   @Builder hostSearchLeadingIcon() {
     if (this.settingsModern()) {
       SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(18).fontColor([this.pal().text3])
@@ -16280,11 +16277,7 @@ struct HostListPage {
                   .fontColor(this.pal().text).fontFamily(this.font()).layoutWeight(1)
               Row() {
                 this.hostSearchLeadingIcon()
-                TextInput({ placeholder: '搜索主机...', text: this.searchText })
-                  .backgroundColor(Color.Transparent).height(40).fontSize(SEARCH_CAPSULE_TEXT).placeholderFont({ size: SEARCH_CAPSULE_TEXT })
-                  .fontColor(this.pal().text).placeholderColor(this.pal().text3)
-                  .fontFamily(this.font()).layoutWeight(1)
-                  .onChange((v: string) => { this.onSearchChange(v); })
+                this.hostSearchInput()
                 if (this.searchText !== '') { this.hostSearchClearButton() }
               }.width('50%').constraintSize({ maxWidth: 480 })
                 .height(SEARCH_CAPSULE_HEIGHT).borderRadius(SEARCH_CAPSULE_RADIUS)
@@ -16303,11 +16296,7 @@ struct HostListPage {
               }.width('100%').padding({ left: 24, right: 24, bottom: 8 })
               Row() {
                 this.hostSearchLeadingIcon()
-                TextInput({ placeholder: '搜索主机...', text: this.searchText })
-                  .backgroundColor(Color.Transparent).height(40).fontSize(SEARCH_CAPSULE_TEXT).placeholderFont({ size: SEARCH_CAPSULE_TEXT })
-                  .fontColor(this.pal().text).placeholderColor(this.pal().text3)
-                  .fontFamily(this.font()).layoutWeight(1)
-                  .onChange((v: string) => { this.onSearchChange(v); })
+                this.hostSearchInput()
                 if (this.searchText !== '') { this.hostSearchClearButton() }
               }.width('92%')
                 .height(SEARCH_CAPSULE_HEIGHT).borderRadius(SEARCH_CAPSULE_RADIUS)
@@ -16423,8 +16412,8 @@ struct HostListPage {
         'SSH 主机认证绑定已变化；请关闭后重新打开部署面板再继续';
       return;
     }
-    const targetKey = this.keyVault.getSshKey(this.sshPublicKeyInstallKeyId);
-    if (targetKey === undefined) { this.sshPublicKeyInstallError = '请先选择要部署的 SSH 公钥'; return; }
+    const targetKey = this.keyVault.getUnlockedSshKey(this.sshPublicKeyInstallKeyId);
+    if (targetKey === undefined) { this.sshPublicKeyInstallError = '请先在密钥保险库解锁并选择要部署的密钥'; return; }
     const password: string = this.sshPublicKeyInstallPasswordUsesStored ?
       host.password : this.sshPublicKeyInstallPassword;
     const passphrase: string = this.sshPublicKeyInstallPassphraseUsesStored ?
@@ -18980,24 +18969,6 @@ struct HostListPage {
           this.rdpCertificateInfoCard()
         }
       }
-      if (this.rdpCertificateBypassHintVisible()) {
-        Column() {
-          Text('如果 Windows mstsc 可以连接，而这里只在获取远端证书或解析地址阶段失败，可先尝试直接建立一次 RDP 连接。')
-            .fontSize(13).fontColor(this.pal().text2).fontFamily(this.font())
-            .lineHeight(20).width('100%')
-          Text('本次连接仍会在真实 RDP 握手中校验证书。也可在“设置 → Windows RDP”开启“跳过连接前证书预检”；仅直连 RDP 可用，RD Gateway 不适用。')
-            .fontSize(12).fontColor(this.pal().text3).fontFamily(this.font())
-            .lineHeight(18).width('100%').margin({ top: 6 })
-          Button('本次直接尝试')
-            .fontSize(14).height(40).width('100%')
-            .backgroundColor(this.accentColor).fontColor('#FFFFFF').borderRadius(10)
-            .margin({ top: 10 })
-            .onClick(() => { this.doRdpCertificatePreflightBypassOnce(); })
-        }
-        .width('100%').padding(12)
-        .backgroundColor(this.pal().surface).borderRadius(10)
-        .margin({ top: 16 })
-      }
       this.rdpCertificateButtonsContent()
     }
     .width('100%')
@@ -19126,7 +19097,7 @@ struct HostListPage {
     } else {
       Column() {
         Row() {
-          Button(this.rdpCertificateShowDetails ? '隐藏证书' : '显示证书')
+          Button(this.rdpCertificateShowDetails ? '隐藏详情' : '查看详情')
             .fontSize(14).height(40).layoutWeight(1)
             .backgroundColor(this.pal().surface).fontColor(this.pal().text).borderRadius(10)
             .onClick(() => { this.rdpCertificateShowDetails = !this.rdpCertificateShowDetails; })
@@ -19139,12 +19110,15 @@ struct HostListPage {
             .fontSize(14).height(40).layoutWeight(1)
             .backgroundColor(this.pal().surface).fontColor(this.pal().text).borderRadius(10)
             .onClick(() => { this.doRdpCertificateContinueOnceWrap(); })
-          Button(this.rdpGatewayConfirmationPending() ? '信任 Gateway 并检查目标' :
-            (this.rdpCertificateStandardSecurityOnly() ? '记住这台电脑' :
-              (this.rdpGatewayCertificateInfo === null ? '信任' : '同时信任两张')))
-            .fontSize(14).height(40).layoutWeight(1)
-            .backgroundColor(this.accentColor).fontColor('#FFFFFF').borderRadius(10).margin({ left: 12 })
-            .onClick(() => { this.doRdpCertificateTrustWrap(); })
+          if (this.rdpGatewayConfirmationPending() || this.rdpCertificateStandardSecurityOnly() ||
+            (this.rdpCertificateInfo?.fingerprintSha256 ?? '').trim() !== '') {
+            Button(this.rdpGatewayConfirmationPending() ? '信任 Gateway 并检查目标' :
+              (this.rdpCertificateStandardSecurityOnly() ? '记住这台电脑' :
+                (this.rdpGatewayCertificateInfo === null ? '信任并连接' : '同时信任并连接')))
+              .fontSize(14).height(40).layoutWeight(1)
+              .backgroundColor(this.accentColor).fontColor('#FFFFFF').borderRadius(10).margin({ left: 12 })
+              .onClick(() => { this.doRdpCertificateTrustWrap(); })
+          }
         }.width('100%').margin({ top: 12 })
       }.width('100%').margin({ top: 20 })
     }
@@ -20268,7 +20242,7 @@ struct HostListPage {
           .fontSize(12).fontColor(this.pal().text2).fontFamily(this.font()).margin({ bottom: 4 })
         Text('• 忘记密码将无法恢复已加密的数据，请妥善保管')
           .fontSize(12).fontColor(this.pal().danger).fontFamily(this.font()).margin({ bottom: 4 })
-        Text('• 关闭加密后仅恢复本机明文；敏感云同步会自动暂停')
+        Text('• 清空已保存的凭据后才能关闭加密')
           .fontSize(12).fontColor(this.pal().text2).fontFamily(this.font())
       }.width('100%').padding(12).backgroundColor(this.pal().surface)
         .borderRadius(12).margin({ bottom: 20 })
@@ -20451,7 +20425,7 @@ struct HostListPage {
         crypto, cloud.currentAccountLease());
       hilog.info(0x0001, 'CloudSync', 'doCloseEncryption: 已解密 ' + count + ' 条数据');
       if (count < 0) {
-        promptAction.showToast({ message: '关闭加密失败：本地数据未完整解密，请重试', duration: 2500 });
+        promptAction.showToast({ message: count === -2 ? '仍有已保存的凭据，请保留加密或先移除这些凭据' : '关闭加密失败，请稍后重试', duration: 2500 });
         return;
       }
       // 3. 数据库已提交后再清除内存 DEK。
@@ -20461,8 +20435,7 @@ struct HostListPage {
       this.cryptoResetCountdown = 0;
       this.refreshCryptoStatus();
       promptAction.showToast({
-        message: '加密已关闭，' + count +
-          ' 条数据已恢复为本机明文；敏感云同步已暂停',
+        message: '加密已关闭，敏感云同步已暂停',
         duration: 2600
       });
     } finally {
@@ -21929,7 +21902,7 @@ struct HostListPage {
       })
     } else if (this.modernAddProtocol === 'ssh') {
       SshAddFlow({
-        keys: this.keyVault.getAllSshKeys(),
+        keys: this.keyVault.getAllSshKeys().filter((key: SshKey): boolean => !key.locked),
         saveError: this.addFlowSaveError,
         saveErrorRevision: this.addFlowSaveErrorRevision,
         onBackToProtocols: (): void => {
@@ -22203,14 +22176,10 @@ struct HostListPage {
           .backgroundColor(this.vncHostSecurityPolicy === 'secure_only' ? this.accentColor : this.pal().surface)
           .fontColor(this.vncHostSecurityPolicy === 'secure_only' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
           .onClick((): void => { this.vncHostSecurityPolicy = 'secure_only'; this.vncHostTls = true; })
-        Button('可信网络').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
-          .backgroundColor(this.vncHostSecurityPolicy === 'trusted_network' ? this.accentColor : this.pal().surface)
-          .fontColor(this.vncHostSecurityPolicy === 'trusted_network' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
+        Button('TLS 或BackToPC').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
+          .backgroundColor(this.vncHostSecurityPolicy !== 'secure_only' ? this.accentColor : this.pal().surface)
+          .fontColor(this.vncHostSecurityPolicy !== 'secure_only' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
           .onClick((): void => { this.vncHostSecurityPolicy = 'trusted_network'; })
-        Button('允许明文').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
-          .backgroundColor(this.vncHostSecurityPolicy === 'allow_plaintext' ? this.pal().danger : this.pal().surface)
-          .fontColor(this.vncHostSecurityPolicy === 'allow_plaintext' ? Color.White : this.pal().text2)
-          .onClick((): void => { this.vncHostSecurityPolicy = 'allow_plaintext'; })
       }.width('100%').margin({ bottom: 8 })
       Row() {
         Text('TLS').fontSize(13).fontColor(this.pal().text).fontFamily(this.font()).layoutWeight(1)
@@ -22218,7 +22187,7 @@ struct HostListPage {
           .selectedColor(this.accentColor).scale({ x: 0.82, y: 0.82 })
           .onChange((on: boolean): void => { this.vncHostTls = on; })
       }.width('100%').margin({ bottom: 4 })
-      Text('VNC 当前不使用用户名；高级超时和 trust 仍在 VNC 设置页管理。')
+      Text('关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。')
         .fontSize(10).fontColor(this.pal().text3).fontFamily(this.font())
     }.width('100%')
   }
@@ -22505,7 +22474,7 @@ struct HostListPage {
             Row() {
               Row() {
                 Text('直连此设备').fontSize(13).fontColor(this.pal().text).fontFamily(this.font())
-                Text('跳过 ID 服务器').fontSize(10).fontColor(this.pal().text3).fontFamily(this.font()).margin({ left: 4 })
+                Text('使用对端 Tailscale 地址').fontSize(10).fontColor(this.pal().text3).fontFamily(this.font()).margin({ left: 4 })
               }.layoutWeight(1)
               Toggle({ type: ToggleType.Switch, isOn: this.sheetRustdeskDirectEnabled })
                 .selectedColor(this.accentColor)
@@ -22523,7 +22492,7 @@ struct HostListPage {
             if (this.sheetRustdeskDirectEnabled) {
               Row() {
                 Column() {
-                  this.fieldRow('直连地址', '192.168.1.100', this.sheetRustdeskDirectHost,
+                  this.fieldRow('直连地址', '对端 Tailscale IP 或设备名', this.sheetRustdeskDirectHost,
                     (v: string): void => { this.sheetRustdeskDirectHost = v; })
                 }.width('60%')
                 Column() {
@@ -23077,7 +23046,7 @@ struct HostListPage {
       }
 
       SshProxyEditor({
-        keys: this.keyVault.getAllSshKeys(),
+        keys: this.keyVault.getAllSshKeys().filter((key: SshKey): boolean => !key.locked),
         value: this.sheetSshProxyEditorValue,
         onChange: (value: SshProxyEditorValue): void => {
           this.sheetSshProxyEditorValue = value;
@@ -23866,8 +23835,8 @@ struct HostListPage {
     securityConfirmed: boolean = false): void {
     if (values.securityPolicy === 'allow_plaintext' && !securityConfirmed) {
       promptAction.showDialog({
-        title: '确认允许 VNC 明文连接',
-        message: '该策略会允许不加密的 VNC 连接。请确认当前网络可信，并了解密码和屏幕内容可能被窃听。',
+        title: '使用BackToPC连接 VNC',
+        message: '关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。',
         buttons: [{ text: '取消', color: this.pal().text2 }, { text: '确认保存', color: this.pal().danger }]
       }).then((result: Object): void => {
         const dialogResult: Record<string, number> = result as Record<string, number>;
@@ -23921,7 +23890,7 @@ struct HostListPage {
     const errors: string[] = validateVncHost(values);
     if (errors.length > 0) { this.sheetErr = errors[0]; return; }
     if (values.securityPolicy === 'secure_only' && !values.tls) {
-      this.sheetErr = '当前安全策略要求 TLS，请打开 TLS 或选择可信网络/允许明文';
+      this.sheetErr = '请打开主机 TLS。要直连BackToPC中已授权的电脑，可选择“TLS 或BackToPC”。';
       return;
     }
     if (values.transport === 'ultravnc_repeater' &&
@@ -23940,18 +23909,7 @@ struct HostListPage {
         return;
       }
       if (!crypto.isSetupComplete()) {
-        promptAction.showDialog({
-          title: '确认保存未加密密码',
-          message: '应用加密未启用。打开“记住密码”会把 VNC 密码以未加密形式保存；关闭此选项即可仅临时使用。',
-          buttons: [{ text: '关闭记住密码', color: this.pal().text2 },
-            { text: '确认保存', color: this.pal().danger }]
-        }).then((result: Object): void => {
-          const dialogResult: Record<string, number> = result as Record<string, number>;
-          if (dialogResult['index'] === 1) {
-            this.commitClassicVncSave(values, recordId, password, true,
-              decision.storageMutation);
-          }
-        });
+        this.sheetErr = '请先在设置中启用端到端加密，或关闭“记住密码”';
         return;
       }
     }

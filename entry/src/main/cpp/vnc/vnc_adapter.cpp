@@ -1686,6 +1686,28 @@ void VncAdapter::requestFrameRefresh() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (impl_->engine) impl_->engine->requestFrameRefresh();
 }
+SessionTrafficSnapshot VncAdapter::getTrafficStats() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->engine ? impl_->engine->trafficStats(impl_->cursorGeneration) : SessionTrafficSnapshot{};
+}
+
+bool VncAdapter::setRequestFps(int fps) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->engine || impl_->engine->state() != ConnectionState::CONNECTED) return false;
+    impl_->engine->setRequestFps(fps);
+    return true;
+}
+
+void VncAdapter::setMonitorRegions(const VncMonitorSelection& selection, bool refresh) {
+    std::shared_ptr<VncRfbEngine> engine;
+    { std::lock_guard<std::mutex> lock(impl_->mutex); engine = impl_->engine; }
+    if (engine) engine->setMonitorRegions(selection, refresh);
+}
+std::string VncAdapter::screenLayout() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->engine ? impl_->engine->screenLayout() : std::string();
+}
+
 int VncAdapter::monitorCount() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->engine ? impl_->engine->monitorCount() : 0;

@@ -36,6 +36,7 @@ export type RustDeskProNativeErrorKind =
   | 'device_password'
   | 'peer_password_required'
   | 'approval_timeout'
+  | 'tailnet_peer'
   | 'relay_auth'
   | 'relay_transport'
   | 'peer_missing'
@@ -84,6 +85,9 @@ export function classifyRustDeskProNativeError(message: string): RustDeskProNati
   if (parsed.structured && parsed.stage === 'control_plane' &&
     parsed.code === 'pro_session_expired') {
     return 'pro_session_expired';
+  }
+  if (parsed.structured && (parsed.code === 'tailnet_peer_required' || parsed.code === 'relay_peer_unverified')) {
+    return 'tailnet_peer';
   }
   if (parsed.structured && parsed.code === 'control_plane_login_required') {
     return 'control_plane_incompatible';
@@ -187,6 +191,8 @@ export function rustDeskProNativeErrorMessage(kind: RustDeskProNativeErrorKind,
       return authMode === 'request_approval'
         ? '等待远端批准超时：请在被控端弹出的批准窗口点击“接受”后重试；若被控端安全模式为“仅密码”，请改用设备密码连接。'
         : '远端设备未提供可用密码。';
+    case 'tailnet_peer':
+      return '请打开 BackToPC，确认 ID 服务器和目标设备均已授权。若 ID 服务器仅提供 hbbr 中继，请使用对端的 Tailscale 地址直连。';
     case 'relay_auth':
       return 'RustDesk 中继鉴权失败，请检查服务器 Key 和账号绑定。';
     case 'relay_transport':

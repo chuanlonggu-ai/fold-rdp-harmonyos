@@ -431,7 +431,7 @@ export class SshOperationRouteSecretService {
           prefix + '键盘交互或 OTP 不可重放');
       }
       const keyId: string = index < plan.hopKeyIds.length ? plan.hopKeyIds[index] : '';
-      const key = this.keys.getSshKey(keyId);
+      const key = this.keys.getUnlockedSshKey(keyId);
       if (key === undefined || key.privateKey.length === 0) {
         if (staged !== null) { scrubSecrets(staged); }
         return failure('E-SSH-OPERATION-HOP-KEY', prefix + '私钥不可用');

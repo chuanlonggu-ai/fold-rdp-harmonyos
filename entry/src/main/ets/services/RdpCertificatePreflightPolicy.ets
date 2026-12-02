@@ -35,41 +35,14 @@ export function rdpCertificatePreflightSkipAllowed(
     endpointMode === 'transparent_tcp_rdp');
 }
 
-/**
- * A direct route may offer a one-time preflight bypass when no target
- * certificate was obtained. This is only a UX hint: the live FreeRDP
- * certificate callback still decides whether the actual connection is safe.
- * Gateway routes intentionally stay out of this path because they have a
- * separate Gateway TLS identity and policy.
+/** Resume a direct handshake under strict live certificate verification.
+ * A preflight with an identity or a security downgrade needs its own decision.
  */
-export function rdpCertificatePreflightBypassHintAllowed(
-  requested: boolean,
-  endpointMode: string,
-  status: RdpPreflightStatus,
-  errorCode: string,
-  targetCertificatePresent: boolean
-): boolean {
-  if (requested || (endpointMode !== 'direct_rdp' &&
-    endpointMode !== 'transparent_tcp_rdp') || targetCertificatePresent) {
-    return false;
-  }
-  const normalizedErrorCode: string = errorCode.trim();
-  switch (normalizedErrorCode) {
-    case 'E-RDP-ENDPOINT':
-    case 'E-RDP-TARGET-DNS':
-    case 'E-RDP-TARGET-TCP':
-    case 'E-RDP-TARGET-TIMEOUT':
-    case 'E-RDP-TARGET-TLS':
-    case 'E-RDP-TARGET-CERT':
-    case 'E-RDP-NEGOTIATION':
-    case 'E-RDP-ADAPTER':
-    case 'E-RDP-FREERDP-NEGOTIATION':
-    case 'E-RDP-PREFLIGHT-NAPI':
-    case 'E-RDP-PREFLIGHT-EXCEPTION':
-      return true;
-    default:
-      return status === RDP_PREFLIGHT_TRANSPORT_FAILED && normalizedErrorCode === '';
-  }
+export function rdpShouldUseLiveCertificateCheck(endpointMode: string,
+  targetCertificatePresent: boolean, advisory: boolean, risks: string[]): boolean {
+  return advisory && !targetCertificatePresent &&
+    (endpointMode === 'direct_rdp' || endpointMode === 'transparent_tcp_rdp') &&
+    risks.indexOf('STANDARD_RDP_SECURITY') < 0 && risks.indexOf('LEGACY_TLS') < 0;
 }
 
 /**

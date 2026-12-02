@@ -1,3 +1,5 @@
+import { MonitorRect } from '../services/VncMonitorWorkspacePolicy';
+import { VncMonitorWorkspace } from '../components/VncMonitorWorkspace';
 import { SessionTrafficSampler, SessionTrafficSnapshot, SessionTrafficView } from '../services/SessionTrafficSampler';
 import { HarmonySystemKeyCapture } from '../services/HarmonySystemKeyCapture';
 import { isAmbiguousSystemKeyCode, keyCodeForLog } from '../services/HarmonySystemKeyPolicy';
@@ -1447,10 +1449,10 @@ struct RemoteDesktop {
   @State @Watch('onRustDeskDiagnosticsSettingChange') vncShowDiagnostics: boolean = false;
   private vncDisplayScaleMode: VncDisplayScaleMode = 'fit';
   private vncCustomScalePercent: number = 100;
-  private vncImageQualityPreset: VncImageQualityPreset = 'balanced';
+  @State private vncImageQualityPreset: VncImageQualityPreset = 'balanced';
   private vncPreferredEncoding: VncPreferredEncoding = 'auto';
   private vncColorDepth: VncColorDepth = 'auto';
-  private vncFrameRateLimit: number = 30;
+  @State private vncFrameRateLimit: number = 30;
   private vncLocalCursorMode: VncLocalCursorMode = 'auto';
   private vncTouchpadSpeed: number = 100;
   private vncSwapMouseButtons: boolean = false;
@@ -1536,7 +1538,7 @@ struct RemoteDesktop {
   @State rustDeskAuthPasswordConfigured: boolean = false;
   @State rustDeskAuthPasswordMode: number = 0;
   @State rustDeskAuthPasswordShow: boolean = false;
-  @State rustDeskAuthRememberPassword: boolean = true;
+  @State rustDeskAuthRememberPassword: boolean = false;
   @State rustDeskAuthError: string = '';
   @State rustDeskTwoFactorInput: string = '';
   @State rustDeskTwoFactorError: string = '';
@@ -1876,6 +1878,10 @@ struct RemoteDesktop {
   private rustDeskDisplayLayoutSignature: string = '';
   private vncGeometryEpoch: number = 0;
   private rdpGeometryEpoch: number = 0;
+  @State private vncMonitorWidth: number = 0;
+  @State private vncMonitorHeight: number = 0;
+  private vncMainRect: MonitorRect | null = null;
+  @State private vncMonitorMode: boolean = false;
   private vncGeometryReady: boolean = false;
   private remoteCursorX: number = 960;
   private remoteCursorY: number = 540;
@@ -2931,6 +2937,37 @@ struct RemoteDesktop {
     this.modifierPanelVisible = false;
   }
 
+  private vncQualityKey(host: VncHostView): string {
+    return JSON.stringify([host.userId, host.id, host.host, host.port]);
+  }
+
+  private restoreVncQuality(host: VncHostView): void {
+    try {
+      const store = preferences.getPreferencesSync(getContext(this), {name:'VncHostQuality'});
+      const saved = store.getSync(this.vncQualityKey(host), '');
+      if (saved === 'quality' || saved === 'speed') {
+        this.vncImageQualityPreset = saved === 'quality' ? 'quality' : 'speed';
+        this.vncFrameRateLimit = saved === 'speed' ? 30 : 20;
+      }
+    } catch (_) {}
+  }
+
+  private chooseVncQuality(fast: boolean): void {
+    const host = this.pendingVncHost;
+    const owner = rdpnapi.getSessionOwnerIdentity(this.sessionId);
+    if (!host || !owner || !rdpnapi.setVncQualityPreset(this.sessionId, owner.generation, fast)) {
+      promptAction.showToast({message:'当前会话暂时无法切换画质'});
+      return;
+    }
+    this.vncImageQualityPreset = fast ? 'speed' : 'quality';
+    this.vncFrameRateLimit = fast ? 30 : 20;
+    try {
+      const store = preferences.getPreferencesSync(getContext(this), {name:'VncHostQuality'});
+      store.putSync(this.vncQualityKey(host), this.vncImageQualityPreset);
+      store.flushSync();
+    } catch (_) { promptAction.showToast({message:'画质已切换，本次偏好未保存'}); }
+  }
+
   private vncToolbarActions(): VncSessionToolbarActions {
     return {
       onTogglePortraitDisplay: (): void => {
@@ -3295,7 +3332,7 @@ struct RemoteDesktop {
     this.rustDeskAuthPasswordConfigured = this.rustDeskAuthPasswordInput.length > 0 ||
       (this.rustDeskAuthKeepsStoredPassword && storedPasswordConfigured);
     this.rustDeskAuthPasswordShow = false;
-    this.rustDeskAuthRememberPassword = draft === null ? true : draft.rememberPassword;
+    this.rustDeskAuthRememberPassword = draft === null ? false : draft.rememberPassword;
     this.rustDeskAuthError = message;
     this.rustDeskAuthDismissReason = 'none';
     this.rustDeskAuthBackPending = false;
@@ -4931,6 +4968,7 @@ struct RemoteDesktop {
   }
 
   private harmonyShortcutRemoteInputAllowed(): boolean {
+    if (this.vncMonitorMode) return false;
     const protocol: string = this.currentProtocolName();
     const lifecycleBlocked: boolean = shouldBlockRemoteInputForLifecycle(
       this.currentAbilityBackgroundState() || this.sessionWindowMinimized ||
@@ -5097,7 +5135,8 @@ struct RemoteDesktop {
     if (wire === 'units' || wire === 'pixels') {
       return this.loader.sendRustDeskTrackpadScroll(this.sessionId, 0, amount);
     }
-    this.loader.sendMouseWheel(this.sessionId, x, y, amount);
+    const r = this.isVncSession() ? this.vncMainRect : null;
+    this.loader.sendMouseWheel(this.sessionId, x + (r?.x ?? 0), y + (r?.y ?? 0), amount);
     return true;
   }
 
@@ -9022,7 +9061,7 @@ struct RemoteDesktop {
   }
 
   private vncDiagnosticsDockHeight(): number {
-    return (this.vncDiagnosticsMetricMask & 32) !== 0 ? 350 : 275;
+    return (this.vncDiagnosticsMetricMask & 32) !== 0 ? 407 : 332;
   }
 
   private vncDiagnosticsDockHandleWidth(): number {
@@ -11063,6 +11102,7 @@ struct RemoteDesktop {
         this.vncPreferredEncoding = effective.preferredEncoding;
         this.vncColorDepth = effective.colorDepth;
         this.vncFrameRateLimit = effective.frameRateLimit;
+        this.restoreVncQuality(vncHost);
         this.vncLocalCursorMode = effective.localCursorMode;
         this.vncTouchpadSpeed = effective.touchpadSpeed;
         this.vncSwapMouseButtons = effective.swapMouseButtons;
@@ -11371,7 +11411,7 @@ struct RemoteDesktop {
       return;
     }
     this.rustDeskDiagnostics = snapshot;
-    if (!this.isVncSession()) { this.sampleSessionTraffic(sessionId); }
+    this.sampleSessionTraffic(sessionId);
     if (this.shouldShowAdvancedDiagnostics()) {
       this.localResourceStats = this.loader.getLocalResourceStats(true);
     } else {
@@ -13188,9 +13228,18 @@ struct RemoteDesktop {
     if (geometry === null) {
       return;
     }
+    if (this.vncMonitorWidth !== geometry.width || this.vncMonitorHeight !== geometry.height) {
+      this.vncMainRect = null;
+    }
+    this.vncMonitorWidth = geometry.width;
+    this.vncMonitorHeight = geometry.height;
+    if (this.vncMainRect !== null) {
+      geometry.width = this.vncMainRect.w;
+      geometry.height = this.vncMainRect.h;
+    }
     if (!shouldAdoptVncFrameGeometry(
       this.remoteWidth, this.remoteHeight, snapshot.sessionActive,
-      snapshot.receivedFrames, snapshot.width, snapshot.height)) {
+      snapshot.receivedFrames, geometry.width, geometry.height)) {
       this.vncGeometryReady = true;
       this.syncHarmonyShortcutCapture('vnc-geometry-ready');
       return;
@@ -13983,6 +14032,7 @@ struct RemoteDesktop {
   }
 
   private shouldUseHardwareKeyboardProxy(): boolean {
+    if (this.vncMonitorMode) return false;
     const host: RemoteHost | null = this.pendingHost;
     return this.connected && this.sessionId > 0 && this.isKeyboardMouseControlMode() &&
       this.remoteKeyboardInputIntent !== 'virtual' && this.physicalKeyboardConnected && host !== null &&
@@ -14649,7 +14699,8 @@ struct RemoteDesktop {
       return;
     }
     if (this.canForwardInput('mouseButton')) {
-      this.loader.sendMouse(this.sessionId, x, y, button, pressed);
+      const r = this.isVncSession() ? this.vncMainRect : null;
+      this.loader.sendMouse(this.sessionId, x + (r?.x ?? 0), y + (r?.y ?? 0), button, pressed);
       if (this.keyboardFocusBarrier.replaying() && button === 0 && !pressed) {
         this.scheduleRemoteKeyboardAutoOpen('barrier-left-click', x, y);
       }
@@ -14795,7 +14846,26 @@ struct RemoteDesktop {
    * actively request a keyframe when the peer's initial frame was raced by
    * decoder startup.
    */
+  @State private firstFrameRetryLabel: string = '';
+  private manualFirstFrameRetry: boolean = false;
+
   private async waitForRustDeskFirstPresentedFrame(
+    sessionId: number, timeoutMs: number, attemptId: number, operationGeneration: number = -1,
+    presentationLease: RemoteSessionServiceLease | null = null
+  ): Promise<boolean> {
+    this.firstFrameRetryLabel = '';
+    this.manualFirstFrameRetry = false;
+    try {
+      return await this.pollRustDeskFirstFrame(sessionId, timeoutMs, attemptId, operationGeneration, presentationLease);
+    } finally {
+      if (attemptId === this.connectAttemptId && sessionId === this.sessionId) {
+        this.firstFrameRetryLabel = '';
+        this.manualFirstFrameRetry = false;
+      }
+    }
+  }
+
+  private async pollRustDeskFirstFrame(
     sessionId: number,
     timeoutMs: number,
     attemptId: number,
@@ -14805,6 +14875,7 @@ struct RemoteDesktop {
     const startedAtMs: number = Date.now();
     let lastRefreshAtMs: number = 0;
     let recoveries: number = 0;
+    let received = false;
     while (Date.now() - startedAtMs < timeoutMs) {
       if (attemptId !== this.connectAttemptId || this.sessionId !== sessionId) {
         hilog.info(RD_DOMAIN, RD_TAG, 'RustDesk first-frame wait canceled');
@@ -14819,9 +14890,6 @@ struct RemoteDesktop {
       }
       const state: number = this.loader.getConnectionState(sessionId);
       const nativeMessage: string = this.loader.getConnectionLastMessage(sessionId);
-      if (nativeMessage.length > 0) {
-        this.connectionProgressMessage = nativeMessage;
-      }
       if (state === 4 || state === 0) {
         const ffiError: string = this.loader.getRustDeskLastError();
         const detail: string = ffiError.length > 0 ? ffiError : nativeMessage;
@@ -14844,8 +14912,11 @@ struct RemoteDesktop {
       // Every refresh makes the official server rebuild its capturer and encoder; a large
       // (4K H.265) first keyframe over a relay can take seconds, and refreshing every second
       // kept superseding it. Login already asked for a keyframe, so wait before asking again.
-      if (elapsedMs >= RUSTDESK_FIRST_FRAME_REFRESH_AFTER_MS && (lastRefreshAtMs === 0 ||
-        Date.now() - lastRefreshAtMs >= RUSTDESK_FIRST_FRAME_REFRESH_INTERVAL_MS)) {
+      received = received || diagnostics.receivedFrames > 0 || diagnostics.videoMessages > 0;
+      const readyToRetry = elapsedMs >= 3000 && (lastRefreshAtMs === 0 ||
+        Date.now() - lastRefreshAtMs >= RUSTDESK_FIRST_FRAME_REFRESH_INTERVAL_MS);
+      if (readyToRetry && (this.manualFirstFrameRetry || elapsedMs >= RUSTDESK_FIRST_FRAME_REFRESH_AFTER_MS)) {
+        this.manualFirstFrameRetry = false;
         // Decoder recovery only helps once frames arrive but are not presented.
         const recoveryArmed: boolean = diagnostics.receivedFrames > 0 ?
           this.loader.requestDecoderRecovery() : false;
@@ -14856,7 +14927,11 @@ struct RemoteDesktop {
           (recoveryArmed ? 'true' : 'false') + ' refresh=' + refresh.ok.toString() +
           ' received=' + diagnostics.receivedFrames.toString());
       }
-      this.connectionProgressMessage = 'RustDesk: 已完成鉴权，正在等待远端首帧';
+      this.firstFrameRetryLabel = readyToRetry &&
+        (lastRefreshAtMs === 0 || Date.now() - lastRefreshAtMs >= RUSTDESK_FIRST_FRAME_REFRESH_INTERVAL_MS) ?
+        (received ? '重试画面显示' : '重新请求首帧') : '';
+      this.connectionProgressMessage = (received ? '已收到视频，等待本机显示' : '已通过认证，等待远端画面') +
+        ' · ' + Math.floor(elapsedMs / 1000).toString() + ' 秒';
       await new Promise<void>((resolve: () => void): void => {
         setTimeout(resolve, 100);
       });
@@ -14871,7 +14946,9 @@ struct RemoteDesktop {
       return false;
     }
     recordRustDeskFirstFrame('timeout', Date.now() - startedAtMs, recoveries);
-    throw new Error('RustDesk 首帧显示超时，请检查远端画面编码或网络 [E-RUSTDESK-FIRST-FRAME-TIMEOUT]');
+    throw new Error((received ? '视频已到达，本机未能显示。请重连或更换解码方式。' :
+      '认证已完成，尚未收到视频。请检查远端屏幕采集和连接路径。') +
+      ' 等待 ' + Math.round((Date.now() - startedAtMs) / 1000).toString() + ' 秒 [E-RUSTDESK-FIRST-FRAME-TIMEOUT]');
   }
 
   private rdpCredentialParts(host: RemoteHost): RdpCredentialParts {
@@ -16122,7 +16199,10 @@ struct RemoteDesktop {
       // observation for the ownership policy and must never hide or snap a
       // controller-owned touchpad pointer.
       if (snapshot.positionAvailable) {
-        this.applyAuthoritativeRemoteCursor(snapshot.x, snapshot.y);
+        const r = this.isVncSession() ? this.vncMainRect : null;
+        if (!r || (snapshot.x >= r.x && snapshot.y >= r.y && snapshot.x < r.x+r.w && snapshot.y < r.y+r.h)) {
+          this.applyAuthoritativeRemoteCursor(snapshot.x - (r?.x ?? 0), snapshot.y - (r?.y ?? 0));
+        }
       }
     }
     if (visibilityChanged) {
@@ -16464,6 +16544,8 @@ struct RemoteDesktop {
   // XComponent 就绪后初始化渲染管线并连接
   private async doConnect(host: RemoteHost): Promise<void> {
     const attemptId: number = ++this.connectAttemptId;
+    this.firstFrameRetryLabel = '';
+    this.manualFirstFrameRetry = false;
     this.inputTeardownActive = false;
     const connectBeganAt: number = Date.now();
     let connectionScope = AccountSessionCoordinator.getInstance().currentScope();
@@ -16531,6 +16613,10 @@ struct RemoteDesktop {
       } else {
         this.rustDeskDesktopFlipMode = 'reset';
       }
+      this.vncMainRect = null;
+      this.vncMonitorMode = false;
+      this.vncMonitorWidth = 0;
+      this.vncMonitorHeight = 0;
       this.vncGeometryReady = !isVnc;
       this.vncDisplaySwitchState = idleVncDisplaySwitchState();
       this.vncDisplayCapabilities = EMPTY_VNC_DISPLAY_CAPABILITIES;
@@ -16636,10 +16722,10 @@ struct RemoteDesktop {
         }
         if (expectedRdpTargetFingerprint.length === 0 ||
           (routeMode === 'microsoft_rd_gateway' && expectedRdpGatewayFingerprint.length === 0)) {
-          const targetDecisionAvailable: boolean = rdpTargetAllowUnpinnedOnce ||
+          const targetDecisionAvailable: boolean = expectedRdpTargetFingerprint.length > 0 || rdpTargetAllowUnpinnedOnce ||
             rdpAllowStandardSecurityOnce;
           const gatewayDecisionAvailable: boolean = routeMode !== 'microsoft_rd_gateway' ||
-            rdpGatewayAllowUnpinnedOnce;
+            expectedRdpGatewayFingerprint.length > 0 || rdpGatewayAllowUnpinnedOnce;
           if ((targetDecisionAvailable && gatewayDecisionAvailable) ||
             rdpVerifyCertificateOnConnect) {
             // The user explicitly chose Continue Once after an inconclusive
@@ -16752,10 +16838,11 @@ struct RemoteDesktop {
       let proxyKeyPassphrase: string = '';
       if (!isVnc) {
         // 密钥解析: sshKeyId 优先 (引用 KeyVault), 回退 sshKeyData (旧副本)
-        keyData = host.sshKeyData;
+        keyData = host.sshKeyId === '' ? host.sshKeyData : '';
         if (host.sshKeyId !== '') {
           const kvs = KeyVaultService.getInstance();
-          const ref = kvs.getSshKey(host.sshKeyId);
+          const ref = kvs.getUnlockedSshKey(host.sshKeyId);
+          if (!ref && host.protocol === 'ssh') { throw new Error('请先在密钥保险库解锁所选私钥'); }
           if (ref) { keyData = ref.privateKey; }
         }
         useKey = host.sshUseKey && keyData.length > 0;
@@ -16768,7 +16855,7 @@ struct RemoteDesktop {
           }
         }
         if (host.protocol === 'ssh' && host.sshProxyKeyId !== '') {
-          const proxyRef = KeyVaultService.getInstance().getSshKey(host.sshProxyKeyId);
+          const proxyRef = KeyVaultService.getInstance().getUnlockedSshKey(host.sshProxyKeyId);
           if (proxyRef) {
             proxyKeyData = proxyRef.privateKey;
             proxyKeyPassphrase = host.sshProxyKeyPassphrase || '';
@@ -17008,7 +17095,7 @@ struct RemoteDesktop {
         rdFps: host.protocol === 'rustdesk' ?
           normalizeRustDeskFps(AppStorage.get<number>(RUSTDESK_FPS_PREF_KEY) ?? 0) : 0,
         rdDirectIp: rustDeskDirect,
-        rdConnectionStrategy: host.protocol === 'rustdesk' ? rustDeskStrategy : 'force_relay',
+        rdConnectionStrategy: host.protocol === 'rustdesk' ? rustDeskStrategy : undefined,
         rdDirectPort: sessionPort,
         rdLanDiscovery: host.protocol === 'rustdesk' ? (AppStorage.get<boolean>('rustdeskLanDiscovery') ?? true) : false,
         rdPrivacyMode: host.protocol === 'rustdesk' ? (AppStorage.get<boolean>('rustdeskPrivacyMode') ?? false) : false,
@@ -17060,6 +17147,7 @@ struct RemoteDesktop {
         vncImageQualityPreset: isVnc ? this.vncImageQualityPreset : 'balanced',
         vncPreferredEncoding: isVnc ? this.vncPreferredEncoding : 'auto',
         vncColorDepth: isVnc ? this.vncColorDepth : 'auto',
+        vncMonitorRegions: isVnc,
         vncFrameRateLimit: isVnc ? this.vncFrameRateLimit : 30,
         vncExpectedCertificateFingerprintSha256: isVnc ? vncExpectedFingerprint : ''
       };
@@ -24221,6 +24309,7 @@ struct RemoteDesktop {
   }
 
   private handleXComponentKey = (event: KeyEvent): boolean => {
+    if (this.vncMonitorMode) return false;
     if (this.remoteKeyboardModalOwnsInput()) { return false; }
     if (HarmonySystemKeyCapture.getInstance().activeFor(this.harmonyShortcutCaptureOwner)) { return true; }
     if ((event.type === KeyType.Down || event.type === KeyType.Up) &&
@@ -25405,6 +25494,10 @@ struct RemoteDesktop {
                 .fontColor('rgba(255,255,255,0.6)')
                 .margin({ top: 16 })
             }
+            if (this.firstFrameRetryLabel !== '' && this.isRustDeskSession() && this.sessionId > 0) {
+              Button(this.firstFrameRetryLabel).height(40).margin({top:8})
+                .onClick((): void => { this.manualFirstFrameRetry = true; this.firstFrameRetryLabel = ''; })
+            }
             if (this.hostLabel !== '') {
               Text(this.hostLabel).fontSize(12)
                 .fontColor('rgba(255,255,255,0.35)')
@@ -25520,6 +25613,30 @@ struct RemoteDesktop {
         // which fails with 190003 unless prefetch is disabled. getData() is still tried first;
         // when it cannot resolve the drop, startDataLoading copies the files into staging.
         }, { disableDataPrefetch: true })
+      }
+
+      if (this.connected && this.isVncSession() && this.vncMonitorWidth > 0 &&
+          this.vncMonitorHeight > 0) {
+        ForEach([this.sessionId.toString()+'|'+this.vncMonitorWidth.toString()+'|'+this.vncMonitorHeight.toString()+
+          '|'+(this.vncDisplayCapabilities.screenLayout ?? '')+'|'+this.isVncViewOnlySession().toString()], (_id: string) => {
+          VncMonitorWorkspace({session:this.sessionId, dw:this.vncMonitorWidth, dh:this.vncMonitorHeight,
+            allowWindows:this.isDesktopDevice, layout:this.vncDisplayCapabilities.screenLayout ?? '', readOnly:this.isVncViewOnlySession(),
+            toolbarInset:!this.shouldShowVncSessionToolbar() || this.vncToolbarDeviceClass() !== 'pc' ? 4 :
+              (this.vncToolbarCollapsed ? 44 : (this.isVncViewOnlySession() ? 124 : 100)),
+            knownMac:this.pendingHost !== null && /mac04/i.test(this.pendingHost.label+' '+this.pendingHost.host),
+            onScreen:(r: MonitorRect): void => {
+              this.releaseVncInputBeforeDisplaySwitch('vnc-main-screen');
+              this.vncMainRect = r;
+              this.syncVncLogicalSizeFromFrame(this.sessionId);
+            },
+            hostKey:this.pendingHost ? JSON.stringify([this.pendingHost.userId, this.pendingHost.id,
+              this.pendingHost.host, this.pendingHost.port]) : '',
+            onMode:(active: boolean): void => {
+              this.releaseVncInputBeforeDisplaySwitch('vnc-monitor-window');
+              this.vncMonitorMode = active;
+              this.syncHarmonyShortcutCapture('vnc-monitor-window');
+            }})
+        }, (id: string): string => id)
       }
 
       if (this.shouldShowVncSessionToolbar()) {
@@ -25783,8 +25900,11 @@ struct RemoteDesktop {
           }
         } else if (this.isVncSession()) {
           VncDiagnosticsHud({
+            traffic: this.sessionTraffic, quality: this.vncImageQualityPreset,
+            onQuality: (fast: boolean): void => this.chooseVncQuality(fast),
             diagnostics: this.rustDeskDiagnostics,
             geometryEpoch: this.vncGeometryEpoch,
+            screenWidth: this.remoteWidth, screenHeight: this.remoteHeight,
             surfaceWidth: this.surfaceWidth,
             surfaceHeight: this.surfaceHeight,
             refreshMs: this.vncDiagnosticsRefreshMs,

@@ -38,7 +38,7 @@ export class LocalBackupService {
   private static instance: LocalBackupService;
   private readonly cloud: CloudStore = CloudStore.getInstance();
   private lastErrorCode: BoundedDocumentIoCode | 'cancelled' | 'invalid_backup' |
-    'unsafe_legacy_backup' | 'encryption_required' | 'snapshot_failed' | 'owner_mismatch' |
+    'unsafe_legacy_backup' | 'encryption_required' | 'secret_protection_failed' | 'restore_protection_failed' | 'snapshot_failed' | 'owner_mismatch' |
     'local_scope_required' | 'export_self_check_failed' | 'backup_newer_version' |
     'selection_expired' | 'restore_failed' = 'cancelled';
   /** Failed validation stage of the last export self-check or selected file. */
@@ -91,6 +91,12 @@ export class LocalBackupService {
     }
     if (this.lastErrorCode === 'encryption_required') {
       return '完整备份需要先设置主密码。也可以选择脱敏配置备份。';
+    }
+    if (this.lastErrorCode === 'secret_protection_failed') {
+      return '请先解锁本机主密码，再导出完整备份。已有凭据损坏时可改用脱敏配置备份。';
+    }
+    if (this.lastErrorCode === 'restore_protection_failed') {
+      return '原有数据已保留。旧备份含明文凭据时，请先设置并解锁本机主密码再恢复。加密凭据损坏时请更换备份。';
     }
     if (this.lastErrorCode === 'snapshot_failed') {
       return '无法取得一致的本地数据快照，未生成备份文件';
@@ -152,6 +158,13 @@ export class LocalBackupService {
     if (sensitivityMode === 'full' && !snapshot.sourceCryptoConfigured) {
       this.lastErrorCode = 'encryption_required';
       return false;
+    }
+    if (sensitivityMode === 'full') {
+      try { this.cloud.protectPortableBackupFields(snapshot, true); }
+      catch (_error) {
+        this.lastErrorCode = 'secret_protection_failed';
+        return false;
+      }
     }
     let document: LocalBackupDocument | null = null;
     try {
@@ -390,7 +403,8 @@ export class LocalBackupService {
     }
     const restored: boolean = await CloudSyncCoordinator.getInstance().runExclusiveRestore(
       (): Promise<boolean> => this.cloud.mergePortableBackup(plan));
-    this.lastErrorCode = restored ? 'cancelled' : 'restore_failed';
+    this.lastErrorCode = restored ? 'cancelled' :
+      (this.cloud.portableRestoreProtectionFailed() ? 'restore_protection_failed' : 'restore_failed');
     if (restored) {
       this.selectedPreview = null;
       this.selectedDocumentFingerprint = '';

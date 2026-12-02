@@ -27,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 FREERDP_SRC="$PROJECT_DIR/freerdp"
 FREERDP_BASE_REVISION="dae8276ac7361b8d14f7b87d41163fe03dbb944e"
-FREERDP_PATCHED_TREE="24a880d801892e3d6f1b8c78534e51eaeca8b0d8"
+FREERDP_PATCHED_TREE="e5d481626239b9c7627c4dd60f2f3bfe34a8c472"
 FREERDP_PATCH_DIR="$PROJECT_DIR/patches/freerdp-ohos"
 FREERDP_PATCH_FILES=(
     "$FREERDP_PATCH_DIR/0001-fix-omit-TLS-SNI-for-IP-literals.patch"
@@ -35,6 +35,7 @@ FREERDP_PATCH_FILES=(
     "$FREERDP_PATCH_DIR/0003-Add-gateway-safe-dual-stack-routing.patch"
     "$FREERDP_PATCH_DIR/0004-Fix-thread-termination-on-OHOS.patch"
     "$FREERDP_PATCH_DIR/0005-Add-deterministic-IPv6-gateway-and-resolver-tests.patch"
+    "$FREERDP_PATCH_DIR/0006-Bound-redirected-drive-IO.patch"
 )
 BUILD_OUTPUT_DIR="${REMOTEDESK_FREERDP_OUTPUT_DIR:-$PROJECT_DIR/build/freerdp-ohos}"
 PREBUILT_DIR="${REMOTEDESK_FREERDP_PREBUILT_DIR:-$PROJECT_DIR/libs/freerdp-ohos}"

@@ -156,7 +156,7 @@ struct ConnectionConfig {
     int         rdImageQuality;    // RustDesk: 0=速度, 1=平衡, 2=画质
     int         rdFps = 0;         // RustDesk: 0=随画质档默认, 1..120=帧率上限 (画质档固定 30)
     bool        rdDirectIp;        // RustDesk: 直连 IP 模式
-    std::string rdConnectionStrategy; // force_relay | direct_ip | auto (auto currently fail-closed)
+    std::string rdConnectionStrategy; // direct_ip | tailnet_peer (legacy force_relay and auto are disabled)
     int         rdDirectPort;      // RustDesk: 直连端口
     bool        rdLanDiscovery;    // RustDesk: LAN 发现
     bool        rdPrivacyMode;     // RustDesk: 隐私模式
@@ -210,6 +210,7 @@ struct ConnectionConfig {
     int         vncAuthTimeoutMs;
     int         vncFirstFrameTimeoutMs;
     std::string vncImageQualityPreset; // speed | balanced | quality
+    bool vncMonitorRegions = false;    // PC viewer can request individual display rectangles.
     std::string vncPreferredEncoding;  // auto | zrle | raw; unsupported values fail back to auto
     std::string vncColorDepth;         // auto | 32 | 16 | 8
     int         vncFrameRateLimit;     // 0 | 15 | 30 | 60

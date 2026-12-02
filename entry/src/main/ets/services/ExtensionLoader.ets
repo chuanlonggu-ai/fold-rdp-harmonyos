@@ -216,6 +216,7 @@ function diagnosticRouteTypeCode(value: string): number {
     case 'websocket': return 4;
     case 'socks5': return 5;
     case 'ssh_jump': return 6;
+    case 'tailnet_peer': return 15;
     case 'force_relay': return 7;
     case 'auto': return 8;
     case 'frp_tcp': return 9;
@@ -664,7 +665,7 @@ export class ExtensionLoader implements RustDeskClipboardNative {
           0, 0, 0, undefined, network);
       }
       if (protocol === 'rustdesk') {
-        const strategy: string = config.rdConnectionStrategy ?? 'auto';
+        const strategy: string = config.rdConnectionStrategy ?? (config.rdDirectIp ? 'direct_ip' : 'tailnet_peer');
         if (strategy !== 'direct_ip' || (config.rdRelayId ?? '').trim().length > 0) {
           recordDiagnosticEvent('network.routing', 'routing_rustdesk_relay', outcome,
             sessionId > 0 ? sessionId : 0, generation > 0 ? generation : 0,

@@ -14,10 +14,28 @@ export interface VncConnectionErrorDiagnosis {
 
 export function diagnoseVncConnectionError(nativeMessage: string): VncConnectionErrorDiagnosis {
   const message: string = nativeMessage.trim();
+  if (message.indexOf('E-VNC-MESH-REQUIRED') >= 0) {
+    return { title: 'VNC 需要已验证的BackToPC连接', detail: '请在BackToPC中连接并授权这台目标电脑后重试，也可使用目标主机提供的 TLS。',
+      code: 'E-VNC-MESH-REQUIRED' };
+  }
+  if (message.indexOf('E-VNC-MESH-GATEWAY') >= 0) {
+    return { title: 'VNC 网关无法验证目标桌面', detail: '请通过BackToPC直连目标电脑，或直接连接提供 TLS 的 VNC 主机。',
+      code: 'E-VNC-MESH-GATEWAY' };
+  }
+  if (message.indexOf('VNC desktop size is outside the safe limit') >= 0 ||
+    message.indexOf('VNC DesktopSize exceeds the safe limit') >= 0) {
+    const size = /[(]([0-9]{1,5}) x ([0-9]{1,5})[)]/.exec(message);
+    const dimensions = size ? `（${size[1]} × ${size[2]}）` : '';
+    return {
+      title: 'VNC 桌面尺寸不受支持',
+      detail: `远端报告的桌面尺寸${dimensions}无法显示。请确认 Mac 屏幕已唤醒。多屏共享时，可暂时只保留一块显示器再连接。`,
+      code: 'E-VNC-DESKTOP-SIZE'
+    };
+  }
   if (message.indexOf('SSL routines::wrong version number') >= 0) {
     return {
       title: 'VNC TLS 配置不匹配',
-      detail: '目标端口返回的是明文 RFB。Mac 屏幕共享测试请关闭主机 TLS，并选择“可信网络”；只有目标端确实提供 TLS 时才开启 TLS。',
+      detail: '目标端口返回的是明文 RFB。Mac 屏幕共享测试请关闭主机 TLS，通过BackToPC直连已授权的 Mac；只有目标端确实提供 TLS 时才开启 TLS。',
       code: 'E-VNC-TLS-VERSION'
     };
   }

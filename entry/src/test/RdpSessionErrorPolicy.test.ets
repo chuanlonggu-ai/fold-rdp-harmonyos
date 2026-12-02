@@ -80,6 +80,12 @@ export default function rdpSessionErrorPolicyTest() {
       expect(model.source).assertEqual(RdpSessionErrorSource.CONNECT_FAILURE);
     });
 
+    it('explains_transport_loss_during_connect', 0, (): void => {
+      const model = rdpSessionErrorFromNativeMessage('FreeRDP [E-CONN-0x0002000D]', RDP_CONNECT_FAILURE_UNCLASSIFIED);
+      expect(model.title).assertEqual('RDP 连接在握手期间中断');
+      expect(model.code).assertEqual('0x2000D');
+    });
+
     it('freerdp_logon_failure_should_show_auth_guidance_without_assuming_wrong_password', 0, (): void => {
       const model = rdpSessionErrorFromNativeMessage(
         'RDP 连接失败或被服务器拒绝: FreeRDP 连接错误: ERRCONNECT_LOGON_FAILURE ' +

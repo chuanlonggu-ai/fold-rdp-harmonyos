@@ -118,6 +118,7 @@ export function rustDeskDirectFailureStage(message: string): RustDeskDirectStage
   const parsed: RustDeskNativeErrorInfo = parseRustDeskNativeError(message);
   if (!parsed.structured) { return 'unknown'; }
   if (parsed.code === 'cancelled') { return 'cancelled'; }
+  if (parsed.code === 'tailnet_peer_required') { return 'tcp_unreachable'; }
   // Authentication codes decide the stage whatever native state reported
   // them, so a password failure never shows a TCP/overlay hint.
   if (parsed.code === 'peer_password_rejected') { return 'login_password'; }
@@ -148,14 +149,14 @@ export function rustDeskDirectFailureMessage(stage: RustDeskDirectStage, port: n
   const portText: string = port > 0 ? port.toString() : '21118';
   switch (stage) {
     case 'input':
-      return '直连地址无效：请填写局域网 IP、虚拟组网 IP 或域名，不要填写 RustDesk ID。';
+      return '请填写BackToPC中已授权的目标设备 Tailscale IP 或设备名。';
     case 'tcp_timeout':
-      return '连接对端端口 ' + portText + ' 超时：请确认两端在同一局域网，或虚拟组网 / VPN 已互通，' +
+      return '连接对端端口 ' + portText + ' 超时。请确认BackToPC虚拟组网中已授权目标设备，' +
         '并确认对端 RustDesk 已开启“允许 IP 直接访问”。';
     case 'tcp_refused':
       return '对端拒绝连接：对端 RustDesk 可能未开启“允许 IP 直接访问”，或直连端口不是 ' + portText + '。';
     case 'tcp_unreachable':
-      return '本机没有到该地址的路由：请确认虚拟组网或 VPN 正在运行，且本应用可以访问该网络。';
+      return '无法建立BackToPC加密通道。请打开BackToPC，确认目标设备已授权，再使用对端的 Tailscale 地址直连。';
     case 'tcp_interrupted':
       return '直连 TCP 已建立但被中断：请检查对端 RustDesk 版本和网络稳定性。';
     case 'tcp_failed':

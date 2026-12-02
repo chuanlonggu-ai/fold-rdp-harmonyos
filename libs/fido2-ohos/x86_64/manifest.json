@@ -2,9 +2,9 @@
   "schema": 1,
   "generator": "scripts/build_fido2_ohos.py",
   "architecture": "x86_64",
-  "generatorSha256": "46e643b89c11c643da0790dfa1fae066dd3f1c02d3efd4bbc35f13c2cb0aa416",
+  "generatorSha256": "9f0d439aa75b5a5c06a71399da064c001cf927a3d65fa211f9aa62db5afaed49",
   "toolchain": {
-    "clangSha256": "02a361bec920057ec39b8dd65d5bb23ac71d8876ff30feb05096d7e41d616c1c",
+    "clangSha256": "c6607222297cbcc5d2e165471a67f52a3edaec2eeb13660f913bc610ef0ab4d7",
     "cmakeToolchainSha256": "0584729091676af239535182d9133761217cfff0f8599acf2ea2c9e394025731"
   },
   "sourceLockSha256": "4e82c82c624cb239cccd8f81cfcbbfacb3be6c1c02c7da42f096c31d34a97dfb",
@@ -46,10 +46,10 @@
     "cStandard": 99
   },
   "dependencies": {
-    "opensslVersion": "3.4.1",
-    "libcryptoSha256": "808bb98f1d5ea7d5158933d4fd7c3b262f9f4219981b1f1fe8194ac8666d7ae2",
-    "opensslVersionHeaderSha256": "266366d956c114ed6d23a1440a2cbb20abf9bd06c7703307c3d7fdd276f34a83",
-    "systemZlibSha256": "6d904f65fc199fea071784b767989cdc17f25f74507ea6d7e81d307eff896eb8"
+    "opensslVersion": "3.5.9",
+    "libcryptoSha256": "e63d3afaf5ea6f44e45eed0fc8e997e000b3e90a94b6b8c6589db0cb61233d6d",
+    "opensslVersionHeaderSha256": "e0225cd1a79c26b6e1caa2a31493b37ecad53e6088a26c30c7fdaf376191cb80",
+    "systemZlibSha256": "46fb1914494f73bb6b8771f4262a579bd2c86aac7ebc9ee850851070a18de220"
   },
   "files": {
     "include/cbor/arrays.h": "c0231518656735d1f80b8509c06bd581b02c0b022c1586b8024a1924b13a41e3",
@@ -85,8 +85,8 @@
     "include/fido/rs256.h": "a18c5a715548f3d0d7374d8dcc87b95c5f2d1b9a92a55bbfe53e729da0219256",
     "include/fido/types.h": "698e43bcd39bd22cbb3b11bf112256183f0575ebf36871ec403f461bba72cc6a",
     "include/fido.h": "38b3b53dae4b0c0dc612b2490e0de86100037e4b84ec4da8eb23ea0d10469936",
-    "lib/libcbor.a": "6c30e99c846951cc8e211a20a124d7a9d8a7e06a3f762eef494d8301fadf20d1",
-    "lib/libfido2.a": "3d6631f8bcf28917c675d589b04f745b98115e6b04a6b13472de24b82bcc4303",
+    "lib/libcbor.a": "b42591e68f1bf6c5490f3fe209d7668204d0fe102776a61450549ca72b018256",
+    "lib/libfido2.a": "78d6d886aade7a3c0cdbd1d03d8418172b01d466affed2505c6bf7a8e480f95c",
     "licenses/libcbor-LICENSE.txt": "6a5e182d758db66ecad6e6fa304dc637d4d2585bafceb5003c86e8dc9f6344ff",
     "licenses/libfido2-LICENSE.txt": "4aad6cad5e570c10cccd1a6124bf2690eedb548b709fede991ed41326122ee2a",
     "licenses/libfido2-source-notices.txt": "457ee470e92f24085725c2ab1553a102c8413e311e61ec84171e76661964d416"

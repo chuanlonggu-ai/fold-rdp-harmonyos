@@ -130,12 +130,15 @@ static napi_value InitVersionInfo(napi_env env, napi_value exports) {
  * 主初始化函数 — 注册所有子系统的 NAPI 方法
  */
 namespace LocalNameResolverNapi { void Init(napi_env env, napi_value exports); }
+namespace RustDeskProMeshNapi { bool Init(napi_env env, napi_value exports); }
 
+namespace FoldMeshNapi { void Init(napi_env env, napi_value exports); }
 namespace SystemKeyCaptureNapi { void Init(napi_env env, napi_value exports); }
 
 static napi_value Init(napi_env env, napi_value exports) {
     // RustDesk FFI logs with eprintln!; make them part of the device log.
     StderrHilogBridge::Install();
+    FoldMeshNapi::Init(env, exports);
     SystemKeyCaptureNapi::Init(env, exports);
     OH_LOG_INFO(LOG_APP, "[NAPI] 初始化 rdpnapi 模块...");
 
@@ -157,6 +160,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     OH_LOG_INFO(LOG_APP, "[NAPI] Decoder 已注册");
 
     LocalNameResolverNapi::Init(env, exports);
+    if (!RustDeskProMeshNapi::Init(env, exports)) { return nullptr; }
 
     // 音频管线
     AudioPlayerNapi::Init(env, exports);

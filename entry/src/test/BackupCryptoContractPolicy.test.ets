@@ -4,7 +4,7 @@ import {
   backupCryptoContract,
   backupCryptoContractFromRows,
   backupCryptoRestoreNotice,
-  backupCryptoRowsToMerge,
+  backupCryptoRowsToMerge, backupKdfParametersSupported, vaultKdfIterations,
   decideBackupCryptoRestore
 } from '../main/ets/services/BackupCryptoContractPolicy';
 
@@ -18,6 +18,17 @@ function paramRow(key: string, value: string): Record<string, string> {
 
 export default function backupCryptoContractPolicyTest(): void {
   describe('BackupCryptoContractPolicy', (): void => {
+    it('accepts_only_supported_kdf_work_factors', 0, (): void => {
+      expect(vaultKdfIterations('')).assertEqual(100000);
+      expect(vaultKdfIterations('100000')).assertEqual(100000);
+      expect(vaultKdfIterations('600000')).assertEqual(600000);
+      for (const cost of ['', '-1', '600000.5', '0123456', '100001', '9000000', '6e5']) {
+        expect(backupKdfParametersSupported([paramRow('crypto_kdf_iterations', cost)])).assertFalse();
+      }
+      expect(backupKdfParametersSupported([])).assertTrue();
+      expect(backupKdfParametersSupported([paramRow('crypto_kdf_iterations', '600000')])).assertTrue();
+    });
+
     it('never_replaces_a_configured_target_contract', 0, (): void => {
       const backupRows: Array<Record<string, string>> = [
         paramRow('crypto_status', 'active'), paramRow('crypto_salt', 'salt-a'),
@@ -67,7 +78,7 @@ export default function backupCryptoContractPolicyTest(): void {
       expect(backupCryptoRestoreNotice('secrets_withheld', false, true, true).indexOf('缺少加密参数') >= 0)
         .assertTrue();
       // Plain backup into a device without a master password: nothing to say.
-      expect(backupCryptoRestoreNotice('keep_target', false, false, true)).assertEqual('');
+      expect(backupCryptoRestoreNotice('keep_target', false, false, true).indexOf('先设置并解锁') >= 0).assertTrue();
       expect(backupCryptoRestoreNotice('keep_target', true, true, true)).assertEqual('');
       expect(backupCryptoRestoreNotice('keep_target', false, true, false)).assertEqual('');
     });

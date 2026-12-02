@@ -2,10 +2,10 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "name": "Fold-RDP-1.2.4-1001016",
-  "documentNamespace": "https://github.com/chuanlonggu-ai/fold-rdp-harmonyos/spdx/1.2.4-1001016",
+  "name": "Fold-RDP-1.2.10-1001024",
+  "documentNamespace": "https://github.com/chuanlonggu-ai/fold-rdp-harmonyos/spdx/1.2.10-1001024",
   "creationInfo": {
-    "created": "2026-11-29T16:33:41Z",
+    "created": "2026-12-02T01:50:33Z",
     "creators": [
       "Tool: scripts/generate_sbom.ps1",
       "Organization: RemoteDeskHarmonyOS"
@@ -15,8 +15,8 @@
     {
       "name": "折屏远程桌面",
       "SPDXID": "SPDXRef-Package-RemoteDeskHarmonyOS",
-      "versionInfo": "1.2.4",
-      "downloadLocation": "https://github.com/chuanlonggu-ai/fold-rdp-harmonyos/tree/v1.2.4",
+      "versionInfo": "1.2.10",
+      "downloadLocation": "https://github.com/chuanlonggu-ai/fold-rdp-harmonyos/tree/v1.2.10",
       "filesAnalyzed": false,
       "licenseConcluded": "AGPL-3.0-or-later",
       "licenseDeclared": "AGPL-3.0-or-later",
@@ -1305,7 +1305,7 @@
     {
       "name": "FreeRDP-WinPR",
       "SPDXID": "SPDXRef-Native-FreeRDP-WinPR",
-      "versionInfo": "dae8276ac7361b8d14f7b87d41163fe03dbb944e+tree.24a880d801892e3d6f1b8c78534e51eaeca8b0d8",
+      "versionInfo": "dae8276ac7361b8d14f7b87d41163fe03dbb944e+tree.e5d481626239b9c7627c4dd60f2f3bfe34a8c472",
       "downloadLocation": "https://github.com/Mydstiny/RemoteDesktopHarmonyOS",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -1315,8 +1315,8 @@
     {
       "name": "OpenSSL",
       "SPDXID": "SPDXRef-Native-OpenSSL",
-      "versionInfo": "bundled-ohos",
-      "downloadLocation": "https://www.openssl.org/",
+      "versionInfo": "3.5.9",
+      "downloadLocation": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
@@ -1504,7 +1504,7 @@
       "downloadLocation": "https://developers.yubico.com/libfido2/Releases/libfido2-1.17.0.tar.gz",
       "filesAnalyzed": true,
       "packageVerificationCode": {
-        "packageVerificationCodeValue": "8280f4d392a5933b8f4b35fd00ee165e4a8656b7"
+        "packageVerificationCodeValue": "e8e47fc5c9f28992e2799616cc0107d03fe9901d"
       },
       "licenseConcluded": "BSD-2-Clause AND ISC AND LicenseRef-Public-Domain",
       "licenseDeclared": "BSD-2-Clause AND ISC AND LicenseRef-Public-Domain",
@@ -1519,7 +1519,7 @@
       "downloadLocation": "https://github.com/PJK/libcbor/archive/refs/tags/v0.14.0.tar.gz",
       "filesAnalyzed": true,
       "packageVerificationCode": {
-        "packageVerificationCodeValue": "613a4bb6c1ba900289a265624c91a0856c768b78"
+        "packageVerificationCodeValue": "02a707bdf1ae0d405d7ee457971b6a576deb7379"
       },
       "licenseConcluded": "MIT",
       "licenseDeclared": "MIT",
@@ -8148,11 +8148,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "2d147abd1a4eed6e17cfe0aa77b289f83f4a1da4"
+          "checksumValue": "f0bfdd7147a479e65d9f7c94d69ce4e3ed41eca7"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "97e4a07f8b4bec26aca25290df654dadc2c9b4ec7520e80f7bd893003a8db194"
+          "checksumValue": "38efbce04b40e10188a56de4eb90001afbd86de378c08e9759cf5674fa5787c0"
         }
       ],
       "licenseConcluded": "BSD-2-Clause AND ISC AND LicenseRef-Public-Domain",
@@ -8456,11 +8456,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "c8944b8d3700c9c566d799d03ddbf8ee56173aef"
+          "checksumValue": "07abe1302bd405166066c821f7b4a91f61441819"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "3d6631f8bcf28917c675d589b04f745b98115e6b04a6b13472de24b82bcc4303"
+          "checksumValue": "78d6d886aade7a3c0cdbd1d03d8418172b01d466affed2505c6bf7a8e480f95c"
         }
       ],
       "licenseConcluded": "BSD-2-Clause AND ISC AND LicenseRef-Public-Domain",
@@ -9006,11 +9006,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "028e4bc4f3e9089d2f743e8b796ace8d2289a467"
+          "checksumValue": "99173e2f33a2586f19241a89c970442169ad16cb"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "aa052467bc785e35bfcb637c0f8b406f5a770661627e81eb8926d37f6d9dd6a3"
+          "checksumValue": "693a66147ebd0038837c6553d1efc3e6d4208fd3e25056b0b71bb7d9df47258e"
         }
       ],
       "licenseConcluded": "MIT",
@@ -9534,11 +9534,11 @@
       "checksums": [
         {
           "algorithm": "SHA1",
-          "checksumValue": "9c12a2544b9c64dc97cd6b1f9ec4b8e6129e94c2"
+          "checksumValue": "ee830316c1b1a170713669eb2d51215756bca9c7"
         },
         {
           "algorithm": "SHA256",
-          "checksumValue": "6c30e99c846951cc8e211a20a124d7a9d8a7e06a3f762eef494d8301fadf20d1"
+          "checksumValue": "b42591e68f1bf6c5490f3fe209d7668204d0fe102776a61450549ca72b018256"
         }
       ],
       "licenseConcluded": "MIT",

@@ -1,5 +1,5 @@
 /**
- * ssh_key_tool.h — SSH 标准密钥生成/解析/指纹工具 (基于 OpenSSL 3.4.1 EVP_PKEY)
+ * ssh_key_tool.h — SSH 标准密钥生成/解析/指纹工具 (基于 OpenSSL 3 EVP_PKEY)
  *
  * 提供:
  *   - 生成标准 Ed25519 / RSA 4096 OpenSSH 密钥对
@@ -7,7 +7,7 @@
  *   - 修改/移除私钥 passphrase
  *   - authorized_keys 公钥行安全校验
  *
- * 全部使用项目已静态链接的 OpenSSL 3.4.1, 零新增依赖.
+ * 全部使用项目已静态链接的 OpenSSL 3, 零新增依赖.
  */
 #ifndef SSH_KEY_TOOL_H
 #define SSH_KEY_TOOL_H

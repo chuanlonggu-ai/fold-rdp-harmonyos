@@ -81,6 +81,26 @@ if (Test-Path $artifactHashPath -PathType Leaf) {
     Add-Failure 'Moonlight protocol icon artifact hash record is missing or duplicated.'
   }
 }
+foreach ($abi in @('arm64-v8a', 'x86_64')) {
+  $relativeRoot = "libs/openssl/install/$abi"
+  $header = Join-Path $root "$relativeRoot/include/openssl/opensslv.h"
+  if (-not (Test-Path $header -PathType Leaf) -or
+      -not (Select-String -Quiet -Path $header -Pattern 'OPENSSL_VERSION_STR\s+"3\.5\.9"')) {
+    Add-Failure "OpenSSL version header must identify 3.5.9 for $abi"
+  }
+  foreach ($name in @('libssl.a', 'libcrypto.a')) {
+    $relative = "$relativeRoot/lib/$name"
+    $archive = Join-Path $root $relative
+    if (-not (Test-Path $archive -PathType Leaf)) {
+      Add-Failure "OpenSSL archive missing: $relative"
+      continue
+    }
+    $checksum = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (@($artifactHashLines | Where-Object { $_ -eq "$checksum *$relative" }).Count -ne 1) {
+      Add-Failure "OpenSSL artifact hash missing, stale, or duplicated: $relative"
+    }
+  }
+}
 $reusePath = Join-Path $root 'REUSE.toml'
 if (Test-Path $reusePath -PathType Leaf) {
   $reuseMetadata = Get-Content -Raw $reusePath
@@ -248,7 +268,7 @@ if ($gitmodules -notmatch 'https://github.com/Mydstiny/RemoteDesktopHarmonyOS.gi
   Add-Failure 'FreeRDP OHOS submodule does not have a public reproducible source.'
 }
 $freerdpBaseRevision = 'dae8276ac7361b8d14f7b87d41163fe03dbb944e'
-$freerdpPatchedTree = '24a880d801892e3d6f1b8c78534e51eaeca8b0d8'
+$freerdpPatchedTree = 'e5d481626239b9c7627c4dd60f2f3bfe34a8c472'
 $freerdpGitlink = (& git -C $root ls-files --stage -- freerdp).Trim()
 if (-not $freerdpGitlink.StartsWith("160000 $freerdpBaseRevision ")) {
   Add-Failure 'FreeRDP gitlink is not locked to the public patch base.'
@@ -259,6 +279,7 @@ $freerdpPatchExpectations = @{
   'patches/freerdp-ohos/0003-Add-gateway-safe-dual-stack-routing.patch' = '0b232174a4ff599bc0d5feff81d56c776ee9a2a1752c64b7badd64c272fa2c86'
   'patches/freerdp-ohos/0004-Fix-thread-termination-on-OHOS.patch' = '4f082d9358e0c11599977f24eacf092d2305f11825006061b13411213277c157'
   'patches/freerdp-ohos/0005-Add-deterministic-IPv6-gateway-and-resolver-tests.patch' = '17c5a149ac1feed76f0ae26fb09248472fdc9b2ab2d543ddb69e7d23d1ddc23c'
+  'patches/freerdp-ohos/0006-Bound-redirected-drive-IO.patch' = 'b16744780e70e6883a93eb0221ed4663ee12a62ca274a1b8a6d24c3f262a39c8'
 }
 foreach ($relative in $freerdpPatchExpectations.Keys) {
   $path = Join-Path $root $relative

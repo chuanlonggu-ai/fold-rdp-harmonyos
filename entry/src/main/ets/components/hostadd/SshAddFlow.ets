@@ -122,6 +122,10 @@ export struct SshAddFlow {
     const port: number = parsed.endpoint.port;
     if (!this.useKey && this.password === '') { this.errorText = '请输入 SSH 密码'; return null; }
     if (this.useKey && this.keyId === '') { this.errorText = '请选择或导入 SSH 私钥'; return null; }
+    if (this.useKey && this.keyVault.getUnlockedSshKey(this.keyId) === undefined) {
+      this.errorText = '请先在密钥保险库解锁所选私钥';
+      return null;
+    }
     const host = new RemoteHost();
     host.id = RemoteHost.generateId(); host.protocol = 'ssh'; host.label = this.label.trim();
     host.host = endpointTransportHost(parsed.endpoint); host.port = port; host.username = this.username.trim();
@@ -140,17 +144,18 @@ export struct SshAddFlow {
   }
 
   private availableKeys(): SshKey[] {
-    const result: SshKey[] = this.keys.slice();
+    const result: SshKey[] = this.keys.filter((key: SshKey): boolean => !key.locked);
     for (let i = 0; i < this.newlyAddedKeys.length; i++) {
       const key = this.newlyAddedKeys[i];
-      if (result.find((item: SshKey): boolean => item.id === key.id) === undefined) { result.push(key); }
+      if (!key.locked && result.find((item: SshKey): boolean => item.id === key.id) === undefined) { result.push(key); }
     }
     return result;
   }
 
   private onKeySaved(id: string): void {
-    const key = this.keyVault.getAllSshKeys().find((item: SshKey): boolean => item.id === id);
-    if (key !== undefined && this.newlyAddedKeys.find((item: SshKey): boolean => item.id === id) === undefined) {
+    const key = this.keyVault.getUnlockedSshKey(id);
+    if (key === undefined) { this.errorText = '请先在密钥保险库解锁所选私钥'; return; }
+    if (this.newlyAddedKeys.find((item: SshKey): boolean => item.id === id) === undefined) {
       this.newlyAddedKeys = this.newlyAddedKeys.concat([key]);
     }
     this.useKey = true; this.keyId = id; this.passphrase = ''; this.errorText = ''; this.addingKey = false;
@@ -236,7 +241,7 @@ export struct SshAddFlow {
                   (v: string): void => { this.password = v; }, true)
               } else {
                 if (this.availableKeys().length === 0) {
-                  Text('密钥保险库为空，请添加或导入 SSH 私钥。').fontSize(12).fontColor(this.pal().text3)
+                  Text('没有可用私钥，请在密钥保险库解锁、添加或导入私钥。').fontSize(12).fontColor(this.pal().text3)
                     .width('100%').textAlign(TextAlign.Center).padding(14)
                 } else {
                   ForEach(this.availableKeys(), (key: SshKey) => {

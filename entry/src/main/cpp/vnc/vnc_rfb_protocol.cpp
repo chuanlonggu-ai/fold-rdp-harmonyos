@@ -782,14 +782,12 @@ bool securityResultExpected(int negotiatedMinor, uint8_t selectedSecurityType) {
 
 std::vector<uint8_t> buildFramebufferUpdateRequest(bool incremental,
                                                    uint16_t width,
-                                                   uint16_t height) {
+                                                   uint16_t height, uint16_t x, uint16_t y) {
     return {
         3,
         static_cast<uint8_t>(incremental ? 1 : 0),
-        0,
-        0,
-        0,
-        0,
+        static_cast<uint8_t>(x >> 8), static_cast<uint8_t>(x),
+        static_cast<uint8_t>(y >> 8), static_cast<uint8_t>(y),
         static_cast<uint8_t>(width >> 8),
         static_cast<uint8_t>(width),
         static_cast<uint8_t>(height >> 8),
@@ -888,15 +886,16 @@ std::vector<uint8_t> buildSetPixelFormat(int colorDepth) {
     };
 }
 
-std::vector<uint8_t> buildSetEncodings(const std::string& preferredEncoding) {
+std::vector<uint8_t> buildSetEncodings(const std::string& preferredEncoding, bool allowCopyRect) {
     std::vector<int32_t> requested;
     if (preferredEncoding != "raw") {
         requested.push_back(kZrleEncoding);
     }
-    requested.push_back(kCopyRectEncoding);
+    if (allowCopyRect) requested.push_back(kCopyRectEncoding);
     requested.push_back(kRawEncoding);
     requested.push_back(VncCursorProtocol::kEncoding);
     requested.push_back(kDesktopSizeEncoding);
+    requested.push_back(kExtendedDesktopSizeEncoding);
     requested.push_back(kLastRectEncoding);
     // UltraVNC ignores unknown encodings; this pseudo-encoding is the
     // documented capability request for its monitor-info server message.

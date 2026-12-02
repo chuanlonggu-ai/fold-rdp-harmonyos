@@ -2,6 +2,7 @@
  * vnc_transport.cpp - bounded POSIX/TLS/WebSocket VNC transports.
  */
 #include "vnc_transport.h"
+#include "common/fold_mesh_dial.h"
 #include "vnc_certificate_probe.h"
 #include "vnc_rfb_protocol.h"
 #include "vnc_transport_policy.h"
@@ -232,7 +233,7 @@ bool VncTransport::connect(const VncTransportConfig& config, std::string& error)
         return false;
     }
     if (!vncNativeTransportIsAvailable(config.transport)) {
-        error = "VNC transport is disabled until its versioned gateway contract is deployed";
+        error = "E-VNC-MESH-GATEWAY";
         return false;
     }
     if (config.host.empty() || config.port < 1 || config.port > 65535) {
@@ -257,11 +258,36 @@ bool VncTransport::connect(const VncTransportConfig& config, std::string& error)
     }
     const int timeoutMs = config.connectTimeoutMs <= 0 ? kDefaultTimeoutMs : config.connectTimeoutMs;
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
-    if (!connectTcp(config.host, config.port, deadline, config.cancelled,
-                    config.networkGeneration, error)) {
+    if (!config.tls) {
+        socketFd_ = FoldMesh::Dial(config.host.c_str(), static_cast<uint16_t>(config.port),
+            static_cast<uint32_t>(timeoutMs), [&]() {
+                return isCancelled(config.cancelled, config.networkGeneration);
+            });
+        if (socketFd_ < 0) {
+            error = isCancelled(config.cancelled, config.networkGeneration) ?
+                "E-VNC-CERT-CANCELLED" : "E-VNC-MESH-REQUIRED";
+            return false;
+        }
+        const int flags = fcntl(socketFd_, F_GETFL, 0);
+        if (flags < 0 || fcntl(socketFd_, F_SETFL, flags | O_NONBLOCK) != 0) {
+            close();
+            error = "E-VNC-MESH-REQUIRED";
+            return false;
+        }
+    } else if (!connectTcp(config.host, config.port, deadline, config.cancelled,
+                           config.networkGeneration, error)) {
         close();
         return false;
     }
+    // FramebufferUpdateRequest is only ten bytes and gates the server's next
+    // capture.  Avoid Nagle delay for those requests, and leave enough receive
+    // window for one compressed frame to arrive while the prior frame decodes.
+    const int noDelay = 1;
+    (void)::setsockopt(socketFd_, IPPROTO_TCP, TCP_NODELAY,
+                       &noDelay, sizeof(noDelay));
+    const int receiveBufferBytes = 4 * 1024 * 1024;
+    (void)::setsockopt(socketFd_, SOL_SOCKET, SO_RCVBUF,
+                       &receiveBufferBytes, sizeof(receiveBufferBytes));
     if (config.tls && !enableTls(config, deadline, error)) {
         close();
         return false;
@@ -332,15 +358,6 @@ bool VncTransport::connectTcp(const std::string& host, int port,
     }
     socketFd_ = connection.descriptor;
     error.clear();
-    // FramebufferUpdateRequest is only ten bytes and gates the server's next
-    // capture.  Avoid Nagle delay for those requests, and leave enough receive
-    // window for one compressed frame to arrive while the prior frame decodes.
-    const int noDelay = 1;
-    (void)::setsockopt(socketFd_, IPPROTO_TCP, TCP_NODELAY,
-                       &noDelay, sizeof(noDelay));
-    const int receiveBufferBytes = 4 * 1024 * 1024;
-    (void)::setsockopt(socketFd_, SOL_SOCKET, SO_RCVBUF,
-                       &receiveBufferBytes, sizeof(receiveBufferBytes));
     return true;
 }
 
@@ -657,6 +674,7 @@ bool VncTransport::readRaw(uint8_t* destination, size_t size, int timeoutMs, std
             const int result = SSL_read(ssl, destination + offset,
                                         static_cast<int>(std::min<size_t>(size - offset, INT_MAX)));
             if (result > 0) {
+                received_.fetch_add(static_cast<uint64_t>(result), std::memory_order_relaxed);
                 offset += static_cast<size_t>(result);
                 continue;
             }
@@ -676,6 +694,7 @@ bool VncTransport::readRaw(uint8_t* destination, size_t size, int timeoutMs, std
         }
         const ssize_t result = ::recv(socketFd_, destination + offset, size - offset, 0);
         if (result > 0) {
+            received_.fetch_add(static_cast<uint64_t>(result), std::memory_order_relaxed);
             offset += static_cast<size_t>(result);
             continue;
         }
@@ -716,6 +735,7 @@ bool VncTransport::writeRaw(const uint8_t* source, size_t size, std::string& err
             const int result = SSL_write(ssl, source + offset,
                                          static_cast<int>(std::min<size_t>(size - offset, INT_MAX)));
             if (result > 0) {
+                sent_.fetch_add(static_cast<uint64_t>(result), std::memory_order_relaxed);
                 offset += static_cast<size_t>(result);
                 continue;
             }
@@ -735,6 +755,7 @@ bool VncTransport::writeRaw(const uint8_t* source, size_t size, std::string& err
         }
         const ssize_t result = ::send(socketFd_, source + offset, size - offset, MSG_NOSIGNAL);
         if (result > 0) {
+            sent_.fetch_add(static_cast<uint64_t>(result), std::memory_order_relaxed);
             offset += static_cast<size_t>(result);
             continue;
         }

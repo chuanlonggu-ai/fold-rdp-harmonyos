@@ -769,49 +769,24 @@ RDP_TEST_CASE(vnc_transport_tls_deadline_covers_a_trickle_handshake) {
     transport.close();
 }
 
-RDP_TEST_CASE(vnc_repeater_transport_deep_handoff_reads_banner_and_exact_pairing) {
+RDP_TEST_CASE(vnc_repeater_rejects_unverified_final_hop_before_pairing) {
     LocalRepeaterFixture fixture;
     RDP_ASSERT(fixture.start());
-    VncTransportConfig config;
-    config.transport = "ultravnc_repeater";
-    config.host = "127.0.0.1";
-    config.port = fixture.port();
-    config.repeaterMode = "mode12";
-    config.repeaterTarget = "office-1";
-    config.connectTimeoutMs = 2000;
-    VncTransport transport;
-    std::string error;
-    RDP_ASSERT(transport.connect(config, error));
-    std::array<uint8_t, VncRfbProtocol::kProtocolVersionBytes> rfbBanner {};
-    RDP_ASSERT(transport.readExact(rfbBanner.data(), rfbBanner.size(), 1000, error));
-    RDP_ASSERT(std::memcmp(rfbBanner.data(), "RFB 003.008\n", rfbBanner.size()) == 0);
-    transport.close();
-    RDP_ASSERT(fixture.pairingReceived());
-    RDP_ASSERT(fixture.pairingReadChunks() > 1);
-    std::string target;
-    RDP_ASSERT(VncRfbProtocol::parseRepeaterTargetField(
-        fixture.pairing().data(), fixture.pairing().size(), target, error));
-    RDP_ASSERT(target == "office-1");
-}
-
-RDP_TEST_CASE(vnc_repeater_transport_rejects_invalid_banner_before_pairing) {
-    LocalRepeaterFixture fixture(false);
-    RDP_ASSERT(fixture.start());
-    VncTransportConfig config;
-    config.transport = "ultravnc_repeater";
-    config.host = "127.0.0.1";
-    config.port = fixture.port();
-    config.repeaterMode = "mode12";
-    config.repeaterTarget = "office-1";
-    config.connectTimeoutMs = 1000;
-    VncTransport transport;
-    std::string error;
-    RDP_ASSERT(!transport.connect(config, error));
-    RDP_ASSERT(error.find("banner is invalid") != std::string::npos);
-    transport.close();
+    for (const bool gatewayTls : {false, true}) {
+        VncTransportConfig config;
+        config.transport = "ultravnc_repeater";
+        config.host = "127.0.0.1";
+        config.port = fixture.port();
+        config.tls = gatewayTls;
+        config.repeaterMode = "mode12";
+        config.repeaterTarget = "office-1";
+        VncTransport transport;
+        std::string error;
+        RDP_ASSERT(!transport.connect(config, error));
+        RDP_ASSERT(error == "E-VNC-MESH-GATEWAY");
+    }
     RDP_ASSERT(!fixture.pairingReceived());
     RDP_ASSERT(fixture.pairingBytesReceived() == 0);
-    RDP_ASSERT(fixture.pairingReadChunks() == 0);
 }
 
 RDP_TEST_CASE(vnc_rfb_engine_stop_during_tls_keeps_ssl_teardown_on_worker) {

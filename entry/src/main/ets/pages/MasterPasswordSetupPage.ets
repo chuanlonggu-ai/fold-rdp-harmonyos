@@ -162,7 +162,7 @@ struct MasterPasswordSetupPage {
 
       // 跳过 (仅首次设置)
       if (this.isNewSetup) {
-        Text('跳过 (数据将以明文存储, 不推荐)')
+        Text('暂不设置，仅使用临时密码')
           .fontSize(12)
           .fontColor(this.pal().text3)
           .onClick(() => {
@@ -283,7 +283,7 @@ struct MasterPasswordSetupPage {
   private showSkipWarning(): void {
     AlertDialog.show({
       title: '跳过安全设置',
-      message: '如果不设置主密码, 您的敏感数据 (主机密码、SSH 密钥、验证码) 将以明文形式存储在云端。\n\n不推荐跳过, 但您可以稍后在设置中配置。',
+      message: '暂不设置仍可临时输入密码连接。需要记住密码时，请在设置中启用端到端加密。',
       primaryButton: {
         value: '仍要跳过',
         action: () => {

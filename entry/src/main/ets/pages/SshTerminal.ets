@@ -8102,7 +8102,7 @@ struct SshTerminal {
       }
       const keyId: string = index < plan.hopKeyIds.length ? plan.hopKeyIds[index] :
         (plan.source === 'legacy' && index === 0 ? host.sshProxyKeyId : '');
-      const key = KeyVaultService.getInstance().getSshKey(keyId);
+      const key = KeyVaultService.getInstance().getUnlockedSshKey(keyId);
       if (key === undefined || key.privateKey.length === 0) {
         throw new Error('第 ' + (index + 1).toString() +
           ' 跳私钥不存在或已从密钥保险库移除 [E-SSH-JUMP-KEY-MISSING]');
@@ -8184,7 +8184,7 @@ struct SshTerminal {
       }
       const keyId: string = index < plan.hopKeyIds.length ? plan.hopKeyIds[index] :
         (plan.source === 'legacy' && index === 0 ? host.sshProxyKeyId : '');
-      const key = KeyVaultService.getInstance().getSshKey(keyId);
+      const key = KeyVaultService.getInstance().getUnlockedSshKey(keyId);
       if (key === undefined || key.privateKey.length === 0) {
         throw new Error('第 ' + (index + 1).toString() +
           ' 跳私钥不存在或已从密钥保险库移除 [E-SSH-JUMP-KEY-MISSING]');
@@ -8321,14 +8321,13 @@ struct SshTerminal {
       throw new Error('SSH 主机指纹尚未绑定当前连接路径，请先从主机列表完成安全预检 ' +
         '[E-SSH-SFTP-TRUST-BINDING]');
     }
-    let keyData: string = host.sshKeyData;
+    let keyData: string = host.sshKeyId === '' ? host.sshKeyData : '';
     let keyEncryptedHint: boolean = false;
     if (host.sshKeyId.length > 0) {
-      const key = KeyVaultService.getInstance().getSshKey(host.sshKeyId);
-      if (key !== undefined) {
-        keyData = key.privateKey;
-        keyEncryptedHint = key.privateKeyEncrypted;
-      }
+      const key = KeyVaultService.getInstance().getUnlockedSshKey(host.sshKeyId);
+      if (key === undefined) { throw new Error('请先在密钥保险库解锁所选私钥'); }
+      keyData = key.privateKey;
+      keyEncryptedHint = key.privateKeyEncrypted;
     }
     const useKey: boolean = host.sshUseKey && keyData.length > 0;
     let keyPassphrase: string = host.sshKeyPassphrase;
@@ -12545,15 +12544,14 @@ struct SshTerminal {
       this.sshHost = host.host;
       this.sshPort = host.port;
       // 密钥解析: sshKeyId 优先 (引用 KeyVault), 回退 sshKeyData (旧副本)
-      let keyData: string = host.sshKeyData;
+      let keyData: string = host.sshKeyId === '' ? host.sshKeyData : '';
       let keyEncryptedHint: boolean = false;
       if (host.sshKeyId !== '') {
         const kvs = KeyVaultService.getInstance();
-        const ref = kvs.getSshKey(host.sshKeyId);
-        if (ref) {
-          keyData = ref.privateKey;
-          keyEncryptedHint = ref.privateKeyEncrypted;
-        }
+        const ref = kvs.getUnlockedSshKey(host.sshKeyId);
+        if (!ref) { throw new Error('请先在密钥保险库解锁所选私钥'); }
+        keyData = ref.privateKey;
+        keyEncryptedHint = ref.privateKeyEncrypted;
       }
       const useKey: boolean = host.sshUseKey && keyData.length > 0;
       // T-210: 优先使用 preflight token 中的 passphrase; 否则用 host 保存的; 最后才弹窗

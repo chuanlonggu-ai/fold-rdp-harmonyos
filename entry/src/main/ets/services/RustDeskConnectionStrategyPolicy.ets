@@ -9,12 +9,14 @@
  */
 
 export type RustDeskConnectionStrategy =
+  | 'tailnet_peer'
   | 'force_relay'
   | 'direct_ip'
   | 'auto';
 
 export type RustDeskConnectionStrategyCode =
   | 'ready'
+  | 'relay_peer_unverified'
   | 'auto_unavailable'
   | 'invalid_strategy';
 
@@ -28,7 +30,7 @@ export interface RustDeskConnectionStrategyAvailability {
 export function rustDeskConnectionStrategyForHost(
   directEnabled: boolean
 ): RustDeskConnectionStrategy {
-  return directEnabled ? 'direct_ip' : 'force_relay';
+  return directEnabled ? 'direct_ip' : 'tailnet_peer';
 }
 
 export function resolveRustDeskConnectionStrategy(
@@ -40,7 +42,11 @@ export function resolveRustDeskConnectionStrategy(
   if (value === '') {
     return { strategy: expected, supported: true, code: 'ready', message: '' };
   }
-  if (value !== 'force_relay' && value !== 'direct_ip' && value !== 'auto') {
+  if (value === 'force_relay') {
+    return { strategy: 'force_relay', supported: false, code: 'relay_peer_unverified',
+      message: '仅提供 hbbr 的服务器无法验证目标桌面。请通过BackToPC直连对端的 Tailscale 地址。' };
+  }
+  if (value !== 'tailnet_peer' && value !== 'direct_ip' && value !== 'auto') {
     return {
       strategy: expected,
       supported: false,
