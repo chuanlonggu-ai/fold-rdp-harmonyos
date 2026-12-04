@@ -1228,9 +1228,10 @@ RdpPresentMetrics GLRenderer::PresentRawBGRA(const uint8_t* bgraData, int width,
 
 RdpPresentMetrics GLRenderer::PresentRawBGRARect(
     const uint8_t* bgraData, int width, int height, int stride,
-    int dirtyX, int dirtyY, int dirtyWidth, int dirtyHeight, uint64_t generation) {
+    int dirtyX, int dirtyY, int dirtyWidth, int dirtyHeight, uint64_t generation,
+    const RawFrameDamage* regions) {
     return RenderRawBGRAInternal(bgraData, width, height, stride, true,
-                                 dirtyX, dirtyY, dirtyWidth, dirtyHeight, generation);
+                                 dirtyX, dirtyY, dirtyWidth, dirtyHeight, generation, 0, false, regions);
 }
 
 RdpPresentMetrics GLRenderer::PresentRawBGRARectCompact(
@@ -1270,7 +1271,7 @@ bool GLRenderer::IsPresentationReady() {
 RdpPresentMetrics GLRenderer::RenderRawBGRAInternal(
     const uint8_t* bgraData, int width, int height, int stride, bool useDirtyRect,
     int dirtyX, int dirtyY, int dirtyWidth, int dirtyHeight, uint64_t generation,
-    size_t dataSize, bool compactDirtyBuffer) {
+    size_t dataSize, bool compactDirtyBuffer, const RawFrameDamage* regions) {
     RdpPresentMetrics metrics;
     metrics.generation = generation;
     std::lock_guard<std::mutex> lock(lifecycleMutex_);
@@ -1386,10 +1387,23 @@ RdpPresentMetrics GLRenderer::RenderRawBGRAInternal(
     // compact buffer and leaves the texture update asynchronous.
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, rawTexture_);
-    const bool uploadedWithPbo = UploadRawPixelsWithPbo(
-        uploadData, uploadW, uploadH, rowStride, uploadX, uploadY);
-    metrics.pboUpload = uploadedWithPbo;
-    if (!uploadedWithPbo) {
+    // A group can touch two distant windows, or a clock above a scrolling
+    // document. Transfer the reported regions into one texture and swap once.
+    const bool sparse = regions && regions->size() > 1 && !textureWouldChange && !compactDirty &&
+        std::all_of(regions->begin(), regions->end(), [&](RawDamageRect r) { return r.inside(width, height); });
+    if (sparse) {
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, rowStride / 4);
+        for (const auto& r : *regions) {
+            const auto* start = bgraData + static_cast<size_t>(r.y) * rowStride + r.x * 4;
+            glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, start);
+            metrics.uploadedBytes += r.area() * 4;
+        }
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    } else {
+        metrics.uploadedBytes = static_cast<int64_t>(uploadW) * uploadH * 4;
+        metrics.pboUpload = UploadRawPixelsWithPbo(uploadData, uploadW, uploadH, rowStride, uploadX, uploadY);
+    }
+    if (!sparse && !metrics.pboUpload) {
         if (partialUpload || rowStride != width * 4) {
             glPixelStorei(GL_UNPACK_ROW_LENGTH, rowStride / 4);
         }
@@ -3645,11 +3659,13 @@ RdpPresentMetrics RendererNapi::PresentRawBgraRectCompactActive(
 RdpPresentMetrics RendererNapi::PresentRawBgraRectActive(
     const Render::DecoderSessionIdentity& owner, const uint8_t* data, size_t size,
     int width, int height, int stride, int dirtyX, int dirtyY, int dirtyWidth,
-    int dirtyHeight, uint64_t generation) {
+    int dirtyHeight, uint64_t generation, const RawFrameDamage* regions) {
     RdpPresentMetrics metrics;
     metrics.generation = generation;
     if (!ValidRawFrame(data, size, width, height, stride) ||
-        !ValidDirtyRect(dirtyX, dirtyY, dirtyWidth, dirtyHeight)) {
+        !ValidDirtyRect(dirtyX, dirtyY, dirtyWidth, dirtyHeight) ||
+        (regions && (int64_t(width) * 4 > stride ||
+          uint64_t(height - 1) * stride + uint64_t(width) * 4 > size))) {
         metrics.result = RdpPresentResult::InvalidFrame;
         return metrics;
     }
@@ -3660,7 +3676,7 @@ RdpPresentMetrics RendererNapi::PresentRawBgraRectActive(
     }
     return PresentToActiveRenderer(&owner, generation, [&](GLRenderer& renderer) {
         return renderer.PresentRawBGRARect(data, width, height, stride,
-                                           dirtyX, dirtyY, dirtyWidth, dirtyHeight, generation);
+                                           dirtyX, dirtyY, dirtyWidth, dirtyHeight, generation, regions);
     });
 }
 

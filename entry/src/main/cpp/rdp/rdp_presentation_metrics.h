@@ -38,6 +38,7 @@ struct RdpPresentMetrics {
     // buffer experiment. A direct-upload fallback must remain distinguishable
     // so the experiment cannot accidentally measure its own fallback path.
     bool pboUpload = false;
+    int64_t uploadedBytes = 0;
     int64_t queueWaitUs = 0;
     int64_t uploadUs = 0;
     int64_t drawUs = 0;

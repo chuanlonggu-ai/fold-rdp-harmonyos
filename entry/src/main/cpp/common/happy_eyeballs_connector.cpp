@@ -1,3 +1,6 @@
+#if defined(__OHOS__) || defined(FOLD_VPN_PLATFORM_FIXTURE)
+#include <network/netmanager/net_connection.h>
+#endif
 #include "happy_eyeballs_connector.h"
 
 #include <algorithm>
@@ -292,7 +295,7 @@ ResolveResult ResolveTcpAddresses(
     std::chrono::steady_clock::time_point deadline,
     const std::function<bool()>& cancelled,
     int family,
-    std::size_t maxCandidates) {
+    std::size_t maxCandidates, int networkId) {
     ResolveResult output;
     if (rawHost.empty() || service.empty() || maxCandidates == 0U) {
         output.gaiError = EAI_NONAME;
@@ -353,7 +356,7 @@ ResolveResult ResolveTcpAddresses(
 
     std::thread worker;
     try {
-        worker = std::thread([state, resolverPermit, host, service, family, maxCandidates]() {
+        worker = std::thread([state, resolverPermit, host, service, family, maxCandidates, networkId]() mutable {
             (void)resolverPermit;
             addrinfo hints{};
             hints.ai_family = family;
@@ -363,6 +366,14 @@ ResolveResult ResolveTcpAddresses(
             int error = EAI_FAIL;
             std::vector<ResolvedAddress> copied;
             try {
+#if defined(__OHOS__) || defined(FOLD_VPN_PLATFORM_FIXTURE)
+                if (networkId != 0) {
+                    std::string queryHost = host, queryService = service;
+                    error = OH_NetConn_GetAddrInfo(queryHost.data(), queryService.data(), &hints, &raw, networkId);
+                } else
+#else
+                (void)networkId;
+#endif
                 error = ::getaddrinfo(host.c_str(), service.c_str(), &hints, &raw);
                 if (error == 0 && raw != nullptr) {
                     copyResolved(raw, maxCandidates, copied);
@@ -372,7 +383,13 @@ ResolveResult ResolveTcpAddresses(
                 error = EAI_MEMORY;
                 copied.clear();
             }
-            if (raw != nullptr) { ::freeaddrinfo(raw); }
+            if (raw != nullptr) {
+#if defined(__OHOS__) || defined(FOLD_VPN_PLATFORM_FIXTURE)
+                if (networkId != 0) OH_NetConn_FreeDnsResult(raw);
+                else
+#endif
+                ::freeaddrinfo(raw);
+            }
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
                 state->gaiError = error;
@@ -481,6 +498,11 @@ ConnectResult ConnectTcpCandidates(
             }
             if (descriptorFlags >= 0) {
                 (void)::fcntl(descriptor, F_SETFD, descriptorFlags | FD_CLOEXEC);
+            }
+            if (options.prepareSocket && !options.prepareSocket(descriptor, address)) {
+                result.lastError = EACCES;
+                now = std::chrono::steady_clock::now();
+                continue;
             }
             ActiveSocket attempt{descriptor, flags, address};
             const int connectResult = ::connect(

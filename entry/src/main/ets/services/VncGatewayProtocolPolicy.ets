@@ -27,7 +27,7 @@ export function vncGatewayAvailability(transport: string, tls: boolean,
     return {
       enabled: false,
       code: 'E-VNC-MESH-GATEWAY',
-      message: '此中继无法验证目标桌面。请通过BackToPC直连目标电脑，或直接连接提供 TLS 的 VNC 主机。'
+      message: '此中继无法验证目标桌面。请通过加密组网直连目标电脑，或直接连接提供 TLS 的 VNC 主机。'
     };
   }
   if (transport === 'websocket_gateway') {

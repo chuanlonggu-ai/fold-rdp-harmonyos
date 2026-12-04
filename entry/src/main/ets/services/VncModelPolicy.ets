@@ -9,7 +9,18 @@ import {
 export type VncTransport = 'direct_tcp' | 'ultravnc_repeater' | 'websocket_gateway' | 'ssh_tunnel';
 export type VncRepeaterMode = 'mode2' | 'mode12';
 export type VncScalingMode = 'fit' | 'integer' | 'one_to_one' | 'pan';
-export type VncSecurityPolicy = 'secure_only' | 'trusted_network' | 'allow_plaintext';
+export type VncSecurityPolicy = 'secure_only' | 'system_vpn' | 'trusted_network' | 'allow_plaintext';
+
+export function vncSecurityPolicyLabel(policy: string): string {
+  if (policy === 'secure_only') { return '仅 TLS'; }
+  return policy === 'system_vpn' ? '系统 VPN' : 'BackToPC';
+}
+
+export function vncSecurityPolicyHint(policy: string): string {
+  if (policy === 'secure_only') { return '目标主机必须提供 TLS，并通过证书验证。'; }
+  if (policy === 'system_vpn') { return '使用组网工具为这台电脑提供的加密连接，请填写电脑的组网地址。'; }
+  return '关闭主机 TLS 后，通过 BackToPC 连接已授权的电脑。';
+}
 export type VncDisplayScaleMode = 'fit' | '100' | 'integer' | 'custom';
 export type VncImageQualityPreset = 'speed' | 'balanced' | 'quality' | 'custom';
 export type VncPreferredEncoding = 'auto' | 'zrle' | 'tight' | 'raw';
@@ -108,7 +119,7 @@ export function defaultVncSettings(controlMode: number = 0): VncSettingsValues {
     controlMode: controlMode === 2 ? 2 : 0,
     showDiagnostics: false, scalingMode: 'fit', displayScaleMode: 'fit',
     customScalePercent: 100, imageQualityPreset: 'balanced', preferredEncoding: 'auto',
-    colorDepth: 'auto', frameRateLimit: 30, jpegQuality: 6,
+    colorDepth: 'auto', frameRateLimit: 60, jpegQuality: 6,
     localCursorMode: 'auto', touchpadSpeed: 100, reverseWheel: false,
     swapMouseButtons: false, diagnosticsExpanded: false, diagnosticsRefreshMs: 500,
     diagnosticsMetricMask: 63,

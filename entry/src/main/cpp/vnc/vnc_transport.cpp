@@ -137,7 +137,7 @@ std::string errnoMessage(const char* operation) {
     return result;
 }
 
-bool waitForFd(int fd, short events, const TransportDeadline& deadline,
+bool waitForFd(int fd, int interruptFd, short events, const TransportDeadline& deadline,
                std::string& error,
                const std::shared_ptr<std::atomic_bool>& cancelled = nullptr,
                uint64_t networkGeneration = 0) {
@@ -145,10 +145,7 @@ bool waitForFd(int fd, short events, const TransportDeadline& deadline,
         error = "socket is closed";
         return false;
     }
-    struct pollfd pollFd;
-    pollFd.fd = fd;
-    pollFd.events = events;
-    pollFd.revents = 0;
+    pollfd descriptors[] = {{fd, events, 0}, {interruptFd, POLLIN, 0}};
     while (true) {
         if (isCancelled(cancelled, networkGeneration)) {
             error = "E-VNC-CERT-CANCELLED";
@@ -160,13 +157,19 @@ bool waitForFd(int fd, short events, const TransportDeadline& deadline,
             return false;
         }
         const int pollMs = std::min(remainingMs, 50);
-        const int result = ::poll(&pollFd, 1, pollMs);
+        const int result = ::poll(descriptors, interruptFd >= 0 ? 2 : 1, pollMs);
         if (result > 0) {
-            if ((pollFd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+            if (descriptors[1].revents != 0) {
+                error = "E-VNC-CERT-CANCELLED";
+                return false;
+            }
+            // A peer may close immediately after writing its final bytes.
+            if ((descriptors[0].revents & events) != 0) return true;
+            if ((descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
                 error = "socket closed while waiting";
                 return false;
             }
-            return (pollFd.revents & events) != 0;
+            continue;
         }
         if (result == 0) {
             continue;
@@ -178,13 +181,13 @@ bool waitForFd(int fd, short events, const TransportDeadline& deadline,
     }
 }
 
-bool waitForFd(int fd, short events, int timeoutMs, std::string& error,
+bool waitForFd(int fd, int interruptFd, short events, int timeoutMs, std::string& error,
                const std::shared_ptr<std::atomic_bool>& cancelled = nullptr,
                uint64_t networkGeneration = 0) {
     const int boundedTimeout = timeoutMs <= 0 ? kDefaultTimeoutMs : timeoutMs;
     const TransportDeadline deadline {
         Clock::now() + std::chrono::milliseconds(boundedTimeout)};
-    return waitForFd(fd, events, deadline, error, cancelled,
+    return waitForFd(fd, interruptFd, events, deadline, error, cancelled,
                      networkGeneration);
 }
 
@@ -259,10 +262,11 @@ bool VncTransport::connect(const VncTransportConfig& config, std::string& error)
     const int timeoutMs = config.connectTimeoutMs <= 0 ? kDefaultTimeoutMs : config.connectTimeoutMs;
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
     if (!config.tls) {
-        socketFd_ = FoldMesh::Dial(config.host.c_str(), static_cast<uint16_t>(config.port),
+        const int fd = FoldMesh::DialVnc(config.host.c_str(), static_cast<uint16_t>(config.port),
             static_cast<uint32_t>(timeoutMs), [&]() {
                 return isCancelled(config.cancelled, config.networkGeneration);
-            }, &error);
+            }, config.systemVpn, &error);
+        attachSocket(fd);
         if (socketFd_ < 0) {
             if (isCancelled(config.cancelled, config.networkGeneration)) error = "E-VNC-CERT-CANCELLED";
             return false;
@@ -271,7 +275,7 @@ bool VncTransport::connect(const VncTransportConfig& config, std::string& error)
         const int flags = fcntl(socketFd_, F_GETFL, 0);
         if (flags < 0 || fcntl(socketFd_, F_SETFL, flags | O_NONBLOCK) != 0) {
             close();
-            error = "E-VNC-MESH-REQUIRED";
+            error = config.systemVpn ? "E-VNC-VPN-CONNECT" : "E-VNC-MESH-REQUIRED";
             return false;
         }
     } else if (!connectTcp(config.host, config.port, deadline, config.cancelled,
@@ -356,7 +360,7 @@ bool VncTransport::connectTcp(const std::string& host, int port,
         error = "unable to connect to VNC endpoint";
         return false;
     }
-    socketFd_ = connection.descriptor;
+    attachSocket(connection.descriptor);
     error.clear();
     return true;
 }
@@ -443,7 +447,7 @@ bool VncTransport::enableTls(const VncTransportConfig& config,
         const int sslError = SSL_get_error(ssl, result);
         const unsigned long handshakeError = ERR_peek_last_error();
         if (sslError == SSL_ERROR_WANT_READ) {
-            if (!waitForFd(socketFd_, POLLIN, deadline, error,
+            if (!waitForFd(socketFd_, interruptReadFd_, POLLIN, deadline, error,
                            config.cancelled, config.networkGeneration)) {
                 if (isCancelled(config.cancelled, config.networkGeneration) ||
                     error == "E-VNC-CERT-CANCELLED") {
@@ -459,7 +463,7 @@ bool VncTransport::enableTls(const VncTransportConfig& config,
             continue;
         }
         if (sslError == SSL_ERROR_WANT_WRITE) {
-            if (!waitForFd(socketFd_, POLLOUT, deadline, error,
+            if (!waitForFd(socketFd_, interruptReadFd_, POLLOUT, deadline, error,
                            config.cancelled, config.networkGeneration)) {
                 if (isCancelled(config.cancelled, config.networkGeneration) ||
                     error == "E-VNC-CERT-CANCELLED") {
@@ -652,15 +656,48 @@ bool VncTransport::writeAll(const uint8_t* source, size_t size, std::string& err
         return false;
     }
     std::lock_guard<std::mutex> lock(writeMutex_);
-    if (websocket_) {
-        return writeWebSocketFrame(0x2, source, size, error);
+    if (socketFd_ < 0) {
+        error = "VNC socket is closed";
+        return false;
     }
-    return writeRaw(source, size, error);
+    const bool sent = websocket_ ? writeWebSocketFrame(0x2, source, size, error) :
+                                   writeRaw(source, size, error);
+    // A failed write can already have delivered a packet prefix. Wake the I/O
+    // owner and let it dispose of SSL and the descriptor after leaving readRaw.
+    if (!sent) interrupt();
+    return sent;
 }
 
 bool VncTransport::readRaw(uint8_t* destination, size_t size, int timeoutMs, std::string& error) {
-    size_t offset = 0;
-    while (offset < size) {
+    while (size) {
+        if (isCancelled(cancelled_, networkGeneration_) || interrupted_.load()) {
+            error = "E-VNC-CERT-CANCELLED";
+            return false;
+        }
+        if (readOffset_ < readEnd_) {
+            const size_t bytes = std::min(size, readEnd_ - readOffset_);
+            std::memcpy(destination, readBuffer_.data() + readOffset_, bytes);
+            readOffset_ += bytes;
+            destination += bytes;
+            size -= bytes;
+        } else if (size < 1024) {
+            // A short socket/SSL read returns whatever is available. Never
+            // wait for the buffer to fill at an RFB handshake or frame boundary.
+            readOffset_ = readEnd_ = 0;
+            if (!readSome(readBuffer_.data(), readBuffer_.size(), readEnd_, timeoutMs, error)) return false;
+        } else {
+            size_t bytes = 0;
+            if (!readSome(destination, size, bytes, timeoutMs, error)) return false;
+            destination += bytes;
+            size -= bytes;
+        }
+    }
+    return true;
+}
+
+bool VncTransport::readSome(uint8_t* destination, size_t capacity, size_t& received,
+                            int timeoutMs, std::string& error) {
+    while (true) {
         if (isCancelled(cancelled_, networkGeneration_)) {
             error = "E-VNC-CERT-CANCELLED";
             return false;
@@ -671,17 +708,22 @@ bool VncTransport::readRaw(uint8_t* destination, size_t size, int timeoutMs, std
                 error = "E-VNC-CERT-TLS-SESSION";
                 return false;
             }
-            const int result = SSL_read(ssl, destination + offset,
-                                        static_cast<int>(std::min<size_t>(size - offset, INT_MAX)));
+            int result, sslError;
+            {
+                std::lock_guard<std::mutex> sslLock(sslIoMutex_);
+                ERR_clear_error();
+                result = SSL_read(ssl, destination,
+                                   static_cast<int>(std::min<size_t>(capacity, INT_MAX)));
+                sslError = result > 0 ? SSL_ERROR_NONE : SSL_get_error(ssl, result);
+            }
             if (result > 0) {
                 received_.fetch_add(static_cast<uint64_t>(result), std::memory_order_relaxed);
-                offset += static_cast<size_t>(result);
-                continue;
+                received = static_cast<size_t>(result);
+                return true;
             }
-            const int sslError = SSL_get_error(ssl, result);
             if (sslError == SSL_ERROR_WANT_READ || sslError == SSL_ERROR_WANT_WRITE) {
                 std::string waitError;
-                if (!waitForFd(socketFd_, sslError == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN,
+                if (!waitForFd(socketFd_, interruptReadFd_, sslError == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN,
                                timeoutMs, waitError, cancelled_,
                                networkGeneration_)) {
                     setTlsIoError(error, false, waitError);
@@ -692,11 +734,11 @@ bool VncTransport::readRaw(uint8_t* destination, size_t size, int timeoutMs, std
             setTlsIoError(error, false);
             return false;
         }
-        const ssize_t result = ::recv(socketFd_, destination + offset, size - offset, 0);
+        const ssize_t result = ::recv(socketFd_, destination, capacity, 0);
         if (result > 0) {
             received_.fetch_add(static_cast<uint64_t>(result), std::memory_order_relaxed);
-            offset += static_cast<size_t>(result);
-            continue;
+            received = static_cast<size_t>(result);
+            return true;
         }
         if (result == 0) {
             error = "VNC socket closed by peer";
@@ -706,7 +748,7 @@ bool VncTransport::readRaw(uint8_t* destination, size_t size, int timeoutMs, std
             continue;
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (!waitForFd(socketFd_, POLLIN, timeoutMs, error, cancelled_,
+            if (!waitForFd(socketFd_, interruptReadFd_, POLLIN, timeoutMs, error, cancelled_,
                            networkGeneration_)) {
                 return false;
             }
@@ -716,7 +758,6 @@ bool VncTransport::readRaw(uint8_t* destination, size_t size, int timeoutMs, std
             "E-VNC-CERT-CANCELLED" : errnoMessage("recv");
         return false;
     }
-    return true;
 }
 
 bool VncTransport::writeRaw(const uint8_t* source, size_t size, std::string& error) {
@@ -732,17 +773,22 @@ bool VncTransport::writeRaw(const uint8_t* source, size_t size, std::string& err
                 error = "E-VNC-CERT-TLS-SESSION";
                 return false;
             }
-            const int result = SSL_write(ssl, source + offset,
-                                         static_cast<int>(std::min<size_t>(size - offset, INT_MAX)));
+            int result, sslError;
+            {
+                std::lock_guard<std::mutex> sslLock(sslIoMutex_);
+                ERR_clear_error();
+                result = SSL_write(ssl, source + offset,
+                                   static_cast<int>(std::min<size_t>(size - offset, INT_MAX)));
+                sslError = result > 0 ? SSL_ERROR_NONE : SSL_get_error(ssl, result);
+            }
             if (result > 0) {
                 sent_.fetch_add(static_cast<uint64_t>(result), std::memory_order_relaxed);
                 offset += static_cast<size_t>(result);
                 continue;
             }
-            const int sslError = SSL_get_error(ssl, result);
             if (sslError == SSL_ERROR_WANT_READ || sslError == SSL_ERROR_WANT_WRITE) {
                 std::string waitError;
-                if (!waitForFd(socketFd_, sslError == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT,
+                if (!waitForFd(socketFd_, interruptReadFd_, sslError == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT,
                                kDefaultTimeoutMs, waitError, cancelled_,
                                networkGeneration_)) {
                     setTlsIoError(error, true, waitError);
@@ -763,7 +809,7 @@ bool VncTransport::writeRaw(const uint8_t* source, size_t size, std::string& err
             continue;
         }
         if (result < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (!waitForFd(socketFd_, POLLOUT, kDefaultTimeoutMs, error,
+            if (!waitForFd(socketFd_, interruptReadFd_, POLLOUT, kDefaultTimeoutMs, error,
                            cancelled_, networkGeneration_)) {
                 return false;
             }
@@ -924,15 +970,49 @@ bool VncTransport::writeWebSocketFrame(uint8_t opcode, const uint8_t* source, si
     return writeRaw(frame.data(), frame.size(), error);
 }
 
+void VncTransport::attachSocket(int fd) {
+    std::lock_guard<std::mutex> lock(socketLifetimeMutex_);
+    socketFd_ = fd;
+    interrupted_ = false;
+    if (fd < 0) return;
+    // Closing the write end wakes all pollers even when the platform denies
+    // shutdown() on a broker-provided socket. Only the I/O owner closes the reader.
+    int signal[2];
+    if (::pipe(signal) == 0) {
+        if (::fcntl(signal[0], F_SETFD, FD_CLOEXEC) == 0 &&
+            ::fcntl(signal[1], F_SETFD, FD_CLOEXEC) == 0) {
+            interruptReadFd_ = signal[0];
+            interruptWriteFd_ = signal[1];
+        } else {
+            ::close(signal[0]);
+            ::close(signal[1]);
+        }
+    }
+}
+
+void VncTransport::interrupt() {
+    std::lock_guard<std::mutex> lock(socketLifetimeMutex_);
+    if (socketFd_ >= 0 && !interrupted_) {
+        interrupted_ = true;
+        if (interruptWriteFd_ >= 0) {
+            ::close(interruptWriteFd_);
+            interruptWriteFd_ = -1;
+        }
+        ::shutdown(socketFd_, SHUT_RDWR);
+    }
+}
+
 void VncTransport::close() {
     std::lock_guard<std::mutex> lock(writeMutex_);
+    std::lock_guard<std::mutex> socketLock(socketLifetimeMutex_);
     open_ = false;
     websocket_ = false;
     websocketIncoming_.clear();
     websocketIncomingOffset_ = 0;
+    readOffset_ = readEnd_ = 0;
     if (ssl_ != nullptr) {
         SSL* ssl = static_cast<SSL*>(ssl_);
-        SSL_shutdown(ssl);
+        if (!interrupted_) SSL_shutdown(ssl);
         SSL_free(ssl);
         ssl_ = nullptr;
     }
@@ -946,6 +1026,9 @@ void VncTransport::close() {
         ::close(socketFd_);
         socketFd_ = -1;
     }
+    if (interruptWriteFd_ >= 0) ::close(interruptWriteFd_);
+    if (interruptReadFd_ >= 0) ::close(interruptReadFd_);
+    interruptWriteFd_ = interruptReadFd_ = -1;
     cancelled_.reset();
     networkGeneration_ = 0;
 #if defined(RDP_TESTS_ONLY)
@@ -961,7 +1044,7 @@ bool VncTransport::isOpen() const {
 void VncTransport::adoptConnectedSocketForTesting(
     int socketFd, uint64_t networkGeneration) {
     close();
-    socketFd_ = socketFd;
+    attachSocket(socketFd);
     networkGeneration_ = networkGeneration;
     open_ = socketFd_ >= 0;
 }

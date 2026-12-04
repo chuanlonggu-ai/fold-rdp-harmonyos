@@ -7,6 +7,7 @@ import { VncSettingsService } from '../services/VncSettingsService';
 import { VncGatewayService, VncGatewayView } from '../services/VncGatewayService';
 import { isSelectableVncDefaultGateway, VncSelectableGateway } from '../services/VncHostDefaultsPolicy';
 import {
+  vncSecurityPolicyHint,
   VncSettingsValues,
   VncTransport,
   VncScalingMode,
@@ -716,14 +717,16 @@ export struct VncSettingsSheet {
           (): boolean => this.securityPolicy === 'secure_only'), (): void => {
           this.securityPolicy = 'secure_only'; this.markDirty();
         })
-        this.choice('TLS 或BackToPC', UIUtils.makeBinding<boolean>(
-          (): boolean => this.securityPolicy !== 'secure_only'), (): void => {
+        this.choice('系统 VPN', UIUtils.makeBinding<boolean>(
+          (): boolean => this.securityPolicy === 'system_vpn'), (): void => {
+          this.securityPolicy = 'system_vpn'; this.markDirty();
+        }, 7)
+        this.choice('BackToPC', UIUtils.makeBinding<boolean>(
+          (): boolean => this.securityPolicy === 'trusted_network' || this.securityPolicy === 'allow_plaintext'), (): void => {
           this.securityPolicy = 'trusted_network'; this.markDirty();
         }, 7)
       }.width('100%').margin({ bottom: 12 })
-      Text(this.securityPolicy === 'secure_only'
-        ? '目标主机必须提供 TLS，并通过证书验证。'
-        : '关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。')
+      Text(vncSecurityPolicyHint(this.securityPolicy))
         .fontSize(12).fontColor(this.pal().text3)
         .lineHeight(19).width('100%').margin({ bottom: 12 })
     }.width('100%')

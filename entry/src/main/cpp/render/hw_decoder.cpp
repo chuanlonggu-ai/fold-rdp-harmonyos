@@ -275,8 +275,9 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::deque<DecoderRetireJob> pending_;
-    std::thread worker_;
     bool workerDone_ = false;
+    // run() may start immediately and must observe fully initialized state.
+    std::thread worker_;
 };
 
 DecoderRetireOwner& decoderRetireOwner() {

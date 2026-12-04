@@ -254,7 +254,7 @@ export class KeyVaultService {
   addSshKey(key: SshKey): boolean {
     if (!key.id) { key.id = SshKey.generateId(); }
     if (!Number.isFinite(key.createdAt) || key.createdAt <= 0) { key.createdAt = Date.now(); }
-    if (this.ready && !this.cloud.insertSshKey(key)) { return false; }
+    if (!this.ready || !this.cloud.insertSshKey(key)) { return false; }
     this.sshKeys.set(key.id, key);
     this.localSshKeyObservationAt.set(key.id, Date.now());
     this.deletedSshKeyAt.delete(key.id);
@@ -265,7 +265,7 @@ export class KeyVaultService {
 
   updateSshKey(key: SshKey): boolean {
     if (!this.sshKeys.has(key.id)) { return false; }
-    if (this.ready && !this.cloud.updateSshKey(key)) { return false; }
+    if (!this.ready || !this.cloud.updateSshKey(key)) { return false; }
     this.sshKeys.set(key.id, key);
     this.localSshKeyObservationAt.set(key.id, Date.now());
     this.deletedSshKeyAt.delete(key.id);
@@ -324,7 +324,7 @@ export class KeyVaultService {
   addTotpEntry(entry: TotpEntry): boolean {
     if (!entry.id) { entry.id = TotpEntry.generateId(); }
     if (!Number.isFinite(entry.createdAt) || entry.createdAt <= 0) { entry.createdAt = Date.now(); }
-    if (this.ready && !this.cloud.insertTotpEntry(entry)) { return false; }
+    if (!this.ready || !this.cloud.insertTotpEntry(entry)) { return false; }
     this.totpEntries.set(entry.id, entry);
     this.localTotpObservationAt.set(entry.id, Date.now());
     this.deletedTotpAt.delete(entry.id);
@@ -341,7 +341,7 @@ export class KeyVaultService {
       const entry = entries[i];
       if (!entry.id) { entry.id = TotpEntry.generateId(); }
       if (!Number.isFinite(entry.createdAt) || entry.createdAt <= 0) { entry.createdAt = Date.now(); }
-      if (this.ready && !this.cloud.insertTotpEntry(entry)) { failedCount++; continue; }
+      if (!this.ready || !this.cloud.insertTotpEntry(entry)) { failedCount++; continue; }
       this.totpEntries.set(entry.id, entry);
       this.localTotpObservationAt.set(entry.id, Date.now());
       this.deletedTotpAt.delete(entry.id);
@@ -354,7 +354,7 @@ export class KeyVaultService {
 
   updateTotpEntry(entry: TotpEntry): boolean {
     if (!this.totpEntries.has(entry.id)) { return false; }
-    if (this.ready && !this.cloud.updateTotpEntry(entry)) { return false; }
+    if (!this.ready || !this.cloud.updateTotpEntry(entry)) { return false; }
     this.totpEntries.set(entry.id, entry);
     this.localTotpObservationAt.set(entry.id, Date.now());
     this.deletedTotpAt.delete(entry.id);

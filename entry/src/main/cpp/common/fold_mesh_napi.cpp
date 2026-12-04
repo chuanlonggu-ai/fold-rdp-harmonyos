@@ -1,5 +1,6 @@
 #include "fold_mesh_dial.h"
 #include <napi/native_api.h>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <openssl/crypto.h>
@@ -114,16 +115,17 @@ struct Probe {
     napi_deferred deferred = nullptr;
     std::string host, result;
     uint16_t port = 0;
+    bool systemVpn = false;
 };
 
 napi_value probeVnc(napi_env env, napi_callback_info info) {
     auto p = std::make_unique<Probe>();
-    napi_value promise = nullptr, args[2]{};
-    size_t argc = 2, len = 0;
+    napi_value promise = nullptr, args[3]{};
+    size_t argc = 3, len = 0;
     uint32_t port = 0;
     char host[255]{};
     if (napi_create_promise(env, &p->deferred, &promise) != napi_ok) return nullptr;
-    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) == napi_ok && argc == 2 &&
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) == napi_ok && (argc == 2 || (argc == 3 && napi_get_value_bool(env, args[2], &p->systemVpn) == napi_ok)) &&
         napi_get_value_string_utf8(env, args[0], nullptr, 0, &len) == napi_ok && len && len < sizeof(host) &&
         napi_get_value_string_utf8(env, args[0], host, sizeof(host), &len) == napi_ok &&
         napi_get_value_uint32(env, args[1], &port) == napi_ok && port && port <= 65535) {
@@ -131,12 +133,12 @@ napi_value probeVnc(napi_env env, napi_callback_info info) {
         p->port = static_cast<uint16_t>(port);
         const auto run = [](napi_env, void* raw) {
             auto& probe = *static_cast<Probe*>(raw);
-            try { probe.result = FoldMesh::ProbeVncBanner(probe.host.c_str(), probe.port, 5000); }
-            catch (...) { probe.result = "E-VNC-MESH-REQUIRED"; }
+            try { probe.result = FoldMesh::ProbeVncBanner(probe.host.c_str(), probe.port, 5000, probe.systemVpn); }
+            catch (...) { probe.result = probe.systemVpn ? "E-VNC-VPN-CONNECT" : "E-VNC-MESH-REQUIRED"; }
         };
         const auto finish = [](napi_env env, napi_status status, void* raw) {
             std::unique_ptr<Probe> probe(static_cast<Probe*>(raw));
-            napi_resolve_deferred(env, probe->deferred, string(env, status == napi_ok ? probe->result : "E-VNC-MESH-service"));
+            napi_resolve_deferred(env, probe->deferred, string(env, status == napi_ok ? probe->result : (probe->systemVpn ? "E-VNC-VPN-CONNECT" : "E-VNC-MESH-service")));
             napi_delete_async_work(env, probe->work);
         };
         if (napi_create_async_work(env, nullptr, string(env, "ProbeMeshVnc"), run, finish, p.get(), &p->work) == napi_ok) {
@@ -154,6 +156,6 @@ void Init(napi_env env, napi_value exports) {
         {"installMeshDialPublisher", nullptr, install, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"completeMeshDial", nullptr, complete, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 2, properties);
+    napi_define_properties(env, exports, std::size(properties), properties);
 }
 }

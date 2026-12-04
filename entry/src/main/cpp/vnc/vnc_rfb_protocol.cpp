@@ -7,11 +7,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <cstring>
 #include <limits>
-#include <mutex>
 #include <new>
-#include <thread>
 #include <utility>
 #include <zlib.h>
 
@@ -224,29 +225,34 @@ private:
 };
 
 inline void writePixel(uint8_t*& destination, uint32_t pixel) {
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    std::memcpy(destination, &pixel, sizeof(pixel));
+#else
     destination[0] = static_cast<uint8_t>(pixel & 0xFFU);
     destination[1] = static_cast<uint8_t>((pixel >> 8U) & 0xFFU);
     destination[2] = static_cast<uint8_t>((pixel >> 16U) & 0xFFU);
     destination[3] = static_cast<uint8_t>((pixel >> 24U) & 0xFFU);
+#endif
     destination += 4U;
 }
 
 /**
- * Decode compact pixels without repeating a component division for every
- * pixel.  Large VNC desktops negotiate 16-bit 565 pixels; the old path did
- * three integer divisions and several iterator operations for each pixel,
- * which made a full-screen ZRLE rectangle spend seconds in decodeZrleTiles on
- * API 23 hardware.  A compact-pixel lookup table turns the common 16-bit path
- * into one table load plus four stores while keeping the wire parser unchanged.
+ * Canonical little-endian BGR888 and RGB565 tiles use fixed channel layouts.
+ * Other short pixel formats amortize a lookup table over large rectangles.
  */
 class CompactPixelDecoder {
 public:
-    explicit CompactPixelDecoder(const VncRfbProtocol::PixelFormat& format,
-                                 bool blueFirst = false)
+    CompactPixelDecoder(const VncRfbProtocol::PixelFormat& format,
+                        size_t pixelCount, bool blueFirst)
         : format_(format), bytes_(VncRfbProtocol::compactPixelBytes(format)),
-          blueFirst_(blueFirst) {
-        if (bytes_ <= 2) {
+          blueFirst_(blueFirst),
+          rgb565_(bytes_ == 2 && !format.bigEndian && format.redMax == 31 &&
+              format.greenMax == 63 && format.blueMax == 31 &&
+              format.redShift == 11 && format.greenShift == 5 && format.blueShift == 0) {
+        if (bytes_ <= 2 && !rgb565_) {
             const size_t tableSize = static_cast<size_t>(1U) << (bytes_ * 8U);
+            // A cursor-sized update does not amortize a 65,536-entry RGB565 table.
+            if (pixelCount < tableSize) return;
             try {
                 packedPixels_.resize(tableSize);
             } catch (const std::bad_alloc&) {
@@ -267,12 +273,53 @@ public:
         return !allocationFailed_;
     }
 
+    bool isBgr888() const {
+        return bytes_ == 3 && !format_.bigEndian && format_.redMax == 255 &&
+            format_.greenMax == 255 && format_.blueMax == 255 &&
+            format_.redShift == 16 && format_.greenShift == 8 && format_.blueShift == 0;
+    }
+
+    bool isRgb565() const { return rgb565_; }
+
+    bool readRgb565Tile(ByteReader& reader, uint8_t* output, size_t count) const {
+        const uint8_t* src = nullptr;
+        if (!reader.readBytes(count * 2U, src)) return false;
+        for (size_t i = 0; i < count; ++i, src += 2) {
+            writePixel(output, packRgb565(src));
+        }
+        return true;
+    }
+
+    bool readBgr888Tile(ByteReader& reader, uint8_t* output, size_t count) const {
+        const uint8_t* src = nullptr;
+        if (!reader.readBytes(count * 3U, src)) return false;
+        const size_t first = blueFirst_ ? 0 : 2;
+        const size_t third = 2 - first;
+        for (size_t i = 0; i < count; ++i, src += 3, output += 4) {
+            output[0] = src[first];
+            output[1] = src[1];
+            output[2] = src[third];
+            output[3] = 255;
+        }
+        return true;
+    }
+
     bool readPacked(ByteReader& reader, uint32_t& pixel) const {
         const uint8_t* source = nullptr;
         if (bytes_ == 0 || !reader.readBytes(bytes_, source)) {
             return false;
         }
-        if (bytes_ == 2) {
+        if (isBgr888()) {
+            const uint32_t low = blueFirst_ ? source[0] : source[2];
+            const uint32_t high = blueFirst_ ? source[2] : source[0];
+            pixel = low | (uint32_t(source[1]) << 8U) | (high << 16U) | 0xFF000000U;
+            return true;
+        }
+        if (rgb565_) {
+            pixel = packRgb565(source);
+            return true;
+        }
+        if (bytes_ == 2 && !packedPixels_.empty()) {
             const uint32_t value = format_.bigEndian ?
                 (static_cast<uint32_t>(source[0]) << 8U) | source[1] :
                 static_cast<uint32_t>(source[0]) |
@@ -293,7 +340,7 @@ public:
         if (bytes_ == 3 && compactUsesHighBytes(format_)) {
             value <<= 8U;
         }
-        if (bytes_ <= 2) {
+        if (!packedPixels_.empty()) {
             pixel = packedPixels_[value];
             return true;
         }
@@ -305,6 +352,15 @@ public:
     }
 
 private:
+    uint32_t packRgb565(const uint8_t* src) const {
+        const unsigned value = src[0] | (static_cast<unsigned>(src[1]) << 8);
+        const unsigned r = (value >> 11) * 255U / 31U;
+        const unsigned g = ((value >> 5) & 63U) * 255U / 63U;
+        const unsigned b = (value & 31U) * 255U / 31U;
+        return blueFirst_ ? b | (g << 8U) | (r << 16U) | 0xFF000000U :
+                            r | (g << 8U) | (b << 16U) | 0xFF000000U;
+    }
+
     static uint32_t scale(uint32_t value, uint16_t maximum) {
         return static_cast<uint32_t>(value * 255U / maximum);
     }
@@ -322,6 +378,7 @@ private:
     std::vector<uint32_t> packedPixels_;
     bool allocationFailed_ = false;
     bool blueFirst_ = false;
+    bool rgb565_ = false;
 };
 
 bool readRunLength(ByteReader& reader, size_t remainingPixels, size_t& runLength) {
@@ -339,14 +396,15 @@ bool readRunLength(ByteReader& reader, size_t remainingPixels, size_t& runLength
     }
 }
 
+// BGRA rows may be padded or start at an unaligned crop offset.
+void fillPixels(uint8_t* dst, size_t count, uint32_t color) {
+    for (size_t i = 0; i < count; ++i) writePixel(dst, color);
+}
+
 bool decodeZrleTile(ByteReader& reader, const CompactPixelDecoder& decoder,
-                    int tileWidth, int tileHeight, std::vector<uint8_t>& tile,
-                    std::string& error) {
-    const size_t pixelCount = static_cast<size_t>(tileWidth) * static_cast<size_t>(tileHeight);
-    // Every supported subencoding writes every output pixel. Reuse the tile
-    // allocation across the 64x64 tiles instead of clearing/reallocating it
-    // for each tile in a large full-screen update.
-    tile.resize(pixelCount * 4U);
+                    int tileWidth, int tileHeight, uint8_t* destination,
+                    size_t stride, std::string& error) {
+    const size_t pixelCount = static_cast<size_t>(tileWidth) * tileHeight;
     uint8_t subencoding = 0;
     if (!reader.readU8(subencoding)) {
         error = "VNC ZRLE tile is missing its subencoding";
@@ -358,14 +416,27 @@ bool decodeZrleTile(ByteReader& reader, const CompactPixelDecoder& decoder,
     }
 
     if (subencoding == 0) {
-        uint8_t* output = tile.data();
-        for (size_t index = 0; index < pixelCount; ++index) {
-            uint32_t pixel = 0;
-            if (!decoder.readPacked(reader, pixel)) {
+        if (decoder.isBgr888() || decoder.isRgb565()) {
+            const bool rgb565 = decoder.isRgb565();
+            for (int row = 0; row < tileHeight; ++row) {
+                uint8_t* out = destination + row * stride;
+                if (rgb565 ? decoder.readRgb565Tile(reader, out, tileWidth) :
+                             decoder.readBgr888Tile(reader, out, tileWidth)) continue;
                 error = "VNC ZRLE raw tile is truncated";
                 return false;
             }
-            writePixel(output, pixel);
+            return true;
+        }
+        for (int row = 0; row < tileHeight; ++row) {
+            uint8_t* output = destination + row * stride;
+            for (int col = 0; col < tileWidth; ++col) {
+                uint32_t pixel;
+                if (!decoder.readPacked(reader, pixel)) {
+                    error = "VNC ZRLE raw tile is truncated";
+                    return false;
+                }
+                writePixel(output, pixel);
+            }
         }
         return true;
     }
@@ -376,16 +447,14 @@ bool decodeZrleTile(ByteReader& reader, const CompactPixelDecoder& decoder,
             error = "VNC ZRLE solid tile is truncated";
             return false;
         }
-        uint8_t* output = tile.data();
-        for (size_t index = 0; index < pixelCount; ++index) {
-            writePixel(output, pixel);
-        }
+        for (int row = 0; row < tileHeight; ++row)
+            fillPixels(destination + row * stride, tileWidth, pixel);
         return true;
     }
 
     if (subencoding >= 2 && subencoding <= 16) {
         const size_t paletteSize = subencoding;
-        std::vector<uint32_t> palette(paletteSize);
+        std::array<uint32_t, 16> palette;
         for (size_t index = 0; index < paletteSize; ++index) {
             if (!decoder.readPacked(reader, palette[index])) {
                 error = "VNC ZRLE packed palette is truncated";
@@ -396,35 +465,63 @@ bool decodeZrleTile(ByteReader& reader, const CompactPixelDecoder& decoder,
             (paletteSize <= 4 ? 2U : 4U);
         const size_t rowBytes =
             (static_cast<size_t>(tileWidth) * bitsPerIndex + 7U) / 8U;
-        size_t outputIndex = 0;
+        // Text tiles frequently contain two colors. Expand eight indexes per
+        // byte using two small, precomputed four-pixel patterns.
+        std::array<std::array<uint8_t, 16>, 16> patterns;
+        if (paletteSize == 2 && tileWidth >= 8) {
+            for (unsigned nibble = 0; nibble < 16; ++nibble) {
+                uint8_t* pixel = patterns[nibble].data();
+                for (int shift = 3; shift >= 0; --shift)
+                    writePixel(pixel, palette[(nibble >> shift) & 1]);
+            }
+        }
         for (int row = 0; row < tileHeight; ++row) {
             const uint8_t* packed = nullptr;
             if (!reader.readBytes(rowBytes, packed)) {
                 error = "VNC ZRLE packed palette indexes are truncated";
                 return false;
             }
-            uint8_t* output = tile.data() + outputIndex * 4U;
-            for (int column = 0; column < tileWidth; ++column) {
+            uint8_t* output = destination + row * stride;
+            int column = 0;
+            if (paletteSize == 2) {
+                for (; column + 8 <= tileWidth; column += 8, output += 32) {
+                    const unsigned byte = packed[column / 8];
+                    std::memcpy(output, patterns[byte >> 4].data(), 16);
+                    std::memcpy(output + 16, patterns[byte & 15].data(), 16);
+                }
+            }
+            for (; column < tileWidth; ++column) {
                 const size_t bitOffset = static_cast<size_t>(column) * bitsPerIndex;
                 const unsigned shift = 8U - bitsPerIndex -
                     static_cast<unsigned>(bitOffset % 8U);
                 const uint8_t mask = static_cast<uint8_t>((1U << bitsPerIndex) - 1U);
                 const size_t paletteIndex =
                     static_cast<size_t>((packed[bitOffset / 8U] >> shift) & mask);
-                if (paletteIndex >= palette.size()) {
+                if (paletteIndex >= paletteSize) {
                     error = "VNC ZRLE packed palette index is out of range";
                     return false;
                 }
                 writePixel(output, palette[paletteIndex]);
-                ++outputIndex;
             }
         }
         return true;
     }
 
+    // Runs cross row boundaries. Expand sequentially into a bounded tile to
+    // avoid division or row splitting for every short run on a strided desktop.
+    std::array<uint8_t, 64 * 64 * 4> runs;
+    uint8_t* output = runs.data();
+    size_t outputIndex = 0;
+    auto writeRun = [&](size_t count, uint32_t color) {
+        outputIndex += count;
+        for (size_t i = 0; i < count; ++i) writePixel(output, color);
+    };
+    auto copyRuns = [&] {
+        const size_t bytes = static_cast<size_t>(tileWidth) * 4;
+        for (int y = 0; y < tileHeight; ++y)
+            std::memcpy(destination + y * stride, runs.data() + y * bytes, bytes);
+    };
     if (subencoding == 128) {
-        size_t outputIndex = 0;
-        uint8_t* output = tile.data();
         while (outputIndex < pixelCount) {
             uint32_t pixel = 0;
             if (!decoder.readPacked(reader, pixel)) {
@@ -436,11 +533,9 @@ bool decodeZrleTile(ByteReader& reader, const CompactPixelDecoder& decoder,
                 error = "VNC ZRLE plain RLE length is invalid";
                 return false;
             }
-            for (size_t index = 0; index < runLength; ++index) {
-                writePixel(output, pixel);
-                ++outputIndex;
-            }
+            writeRun(runLength, pixel);
         }
+        copyRuns();
         return true;
     }
 
@@ -449,15 +544,13 @@ bool decodeZrleTile(ByteReader& reader, const CompactPixelDecoder& decoder,
         error = "VNC ZRLE palette RLE size is invalid";
         return false;
     }
-    std::vector<uint32_t> palette(paletteSize);
+    std::array<uint32_t, 127> palette;
     for (size_t index = 0; index < paletteSize; ++index) {
         if (!decoder.readPacked(reader, palette[index])) {
             error = "VNC ZRLE palette RLE palette is truncated";
             return false;
         }
     }
-    size_t outputIndex = 0;
-    uint8_t* output = tile.data();
     while (outputIndex < pixelCount) {
         uint8_t encodedIndex = 0;
         if (!reader.readU8(encodedIndex)) {
@@ -465,7 +558,7 @@ bool decodeZrleTile(ByteReader& reader, const CompactPixelDecoder& decoder,
             return false;
         }
         const size_t paletteIndex = encodedIndex & 0x7FU;
-        if (paletteIndex >= palette.size()) {
+        if (paletteIndex >= paletteSize) {
             error = "VNC ZRLE palette RLE index is out of range";
             return false;
         }
@@ -475,11 +568,9 @@ bool decodeZrleTile(ByteReader& reader, const CompactPixelDecoder& decoder,
             error = "VNC ZRLE palette RLE length is invalid";
             return false;
         }
-        for (size_t index = 0; index < runLength; ++index) {
-            writePixel(output, palette[paletteIndex]);
-            ++outputIndex;
-        }
+        writeRun(runLength, palette[paletteIndex]);
     }
+    copyRuns();
     return true;
 }
 
@@ -626,6 +717,64 @@ bool buildZrleTileJobs(int width, int height, size_t compactBytes,
     return true;
 }
 
+// One pool per receive thread. Calls are synchronous, so jobs may borrow
+// the inflater output and framebuffer until all participants finish.
+class ZrleWorkers {
+public:
+    ZrleWorkers() {
+        const unsigned count = std::min(4U, std::thread::hardware_concurrency());
+        try {
+            for (unsigned i = 1; i < count; ++i)
+                threads_.emplace_back([this] { loop(); });
+        } catch (const std::system_error&) {
+            // The caller and any workers already available finish the job.
+        } catch (const std::bad_alloc&) {}
+    }
+    ~ZrleWorkers() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        for (auto& t : threads_) t.join();
+    }
+    template<class Job> void run(Job& job) {
+        if (threads_.empty()) { job(); return; }
+        std::unique_lock<std::mutex> lock(mutex_);
+        context_ = &job;
+        call_ = [](void* p){ (*static_cast<Job*>(p))(); };
+        outstanding_ = threads_.size();
+        ++generation_;
+        lock.unlock();
+        wake_.notify_all();
+        job();
+        lock.lock();
+        done_.wait(lock, [&]{ return !outstanding_; });
+    }
+private:
+    void loop() {
+        uint64_t seen = 0;
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            wake_.wait(lock, [&]{ return stopping_ || seen != generation_; });
+            if (stopping_) return;
+            seen = generation_;
+            lock.unlock();
+            call_(context_);
+            lock.lock();
+            if (--outstanding_ == 0) done_.notify_one();
+        }
+    }
+    std::vector<std::thread> threads_;
+    std::mutex mutex_;
+    std::condition_variable wake_, done_;
+    uint64_t generation_ = 0;
+    size_t outstanding_ = 0;
+    bool stopping_ = false;
+    void* context_ = nullptr;
+    void (*call_)(void*) = nullptr;
+};
+
 bool decodeZrleTilesInto(const VncRfbProtocol::PixelFormat& format,
                          int width, int height, const uint8_t* data, size_t size,
                          uint8_t* destination, size_t destinationSize,
@@ -651,93 +800,61 @@ bool decodeZrleTilesInto(const VncRfbProtocol::PixelFormat& format,
         return false;
     }
 
-    std::vector<ZrleTileJob> jobs;
-    if (!buildZrleTileJobs(width, height, compactBytes, data, size, jobs, error)) {
-        return false;
-    }
-    CompactPixelDecoder decoder(format, blueFirst);
-    if (!decoder.ready()) {
-        error = "VNC ZRLE pixel lookup allocation failed";
-        return false;
-    }
-
     size_t pixelCount = 0;
     if (!checkedMultiply(static_cast<size_t>(width), static_cast<size_t>(height),
                          pixelCount)) {
         error = "VNC ZRLE rectangle size overflows";
         return false;
     }
-    size_t workerCount = 1;
-    if (pixelCount >= 256U * 1024U && jobs.size() >= 8U) {
-        const unsigned hardwareWorkers = std::thread::hardware_concurrency();
-        const size_t availableWorkers = hardwareWorkers == 0 ? 2U :
-            static_cast<size_t>(hardwareWorkers);
-        workerCount = std::min({static_cast<size_t>(4), availableWorkers, jobs.size()});
+    CompactPixelDecoder decoder(format, pixelCount, blueFirst);
+    if (!decoder.ready()) {
+        error = "VNC ZRLE pixel lookup allocation failed";
+        return false;
     }
-
-    std::atomic<size_t> nextJob {0};
-    std::atomic<bool> failed {false};
-    std::mutex errorMutex;
-    const auto fail = [&](const std::string& workerError) -> void {
-        if (!failed.exchange(true, std::memory_order_acq_rel)) {
-            std::lock_guard<std::mutex> lock(errorMutex);
-            error = workerError;
-        }
-    };
-    const auto worker = [&]() -> void {
-        std::vector<uint8_t> tile;
-        try {
-            while (!failed.load(std::memory_order_acquire)) {
-                const size_t index = nextJob.fetch_add(1, std::memory_order_relaxed);
-                if (index >= jobs.size()) {
-                    return;
-                }
-                const ZrleTileJob& job = jobs[index];
-                ByteReader tileReader(data + job.offset, job.size);
-                std::string tileError;
-                if (!decodeZrleTile(tileReader, decoder, job.width, job.height,
-                                    tile, tileError) || tileReader.remaining() != 0) {
-                    fail(tileError.empty() ?
-                        "VNC ZRLE tile decoder did not consume its bounded input" : tileError);
-                    return;
-                }
-                const size_t copyBytes = static_cast<size_t>(job.width) * 4U;
-                for (int row = 0; row < job.height; ++row) {
-                    const size_t sourceOffset = static_cast<size_t>(row) * copyBytes;
-                    const size_t destinationOffset =
-                        static_cast<size_t>(job.y + row) * destinationStride +
-                        static_cast<size_t>(job.x) * 4U;
-                    std::memcpy(destination + destinationOffset,
-                                tile.data() + sourceOffset, copyBytes);
+    if (pixelCount >= 256U * 1024U) {
+        thread_local std::vector<ZrleTileJob> cachedJobs;
+        auto& jobs = cachedJobs;
+        jobs.clear();
+        if (!buildZrleTileJobs(width, height, compactBytes, data, size, jobs, error))
+            return false;
+        std::atomic<size_t> next{0};
+        std::atomic<bool> failed{false};
+        auto work = [&] {
+            std::string reason;
+            while (!failed.load(std::memory_order_relaxed)) {
+                const size_t batch = next.fetch_add(4, std::memory_order_relaxed);
+                if (batch >= jobs.size()) break;
+                for (size_t i = batch; i < std::min(batch+4, jobs.size()); ++i) {
+                    const auto& j = jobs[i];
+                    ByteReader tile(data+j.offset, j.size);
+                    if (!decodeZrleTile(tile, decoder, j.width, j.height,
+                                       destination + j.y * destinationStride + j.x * 4U,
+                                       destinationStride, reason) || tile.remaining()) {
+                        if (!failed.exchange(true))
+                            error.swap(reason);
+                        return;
+                    }
                 }
             }
-        } catch (const std::bad_alloc&) {
-            fail("VNC ZRLE tile decode allocation failed");
-        } catch (const std::exception&) {
-            fail("VNC ZRLE tile worker failed");
-        }
-    };
-
-    std::vector<std::thread> workers;
-    if (workerCount > 1) {
-        try {
-            workers.reserve(workerCount - 1U);
-            for (size_t index = 1; index < workerCount; ++index) {
-                workers.emplace_back(worker);
-            }
-        } catch (const std::exception&) {
-            // Already-started workers and the caller thread can safely finish
-            // the shared atomic work queue; a thread-creation failure only
-            // reduces parallelism.
+        };
+        thread_local ZrleWorkers workers;
+        workers.run(work);
+        return !failed.load();
+    }
+    ByteReader reader(data, size);
+    for (int y = 0; y < height; y += 64) {
+        for (int x = 0; x < width; x += 64) {
+            if (!decodeZrleTile(reader, decoder, std::min(64, width - x),
+                                std::min(64, height - y), destination + y * destinationStride +
+                                static_cast<size_t>(x) * 4, destinationStride, error))
+                return false;
         }
     }
-    worker();
-    for (std::thread& decodeThread : workers) {
-        if (decodeThread.joinable()) {
-            decodeThread.join();
-        }
+    if (reader.remaining() != 0) {
+        error = "VNC ZRLE rectangle has trailing decompressed data";
+        return false;
     }
-    return !failed.load(std::memory_order_acquire);
+    return true;
 }
 
 } // namespace
@@ -840,13 +957,11 @@ int effectiveTrueColorDepth(const std::string& requestedDepth,
         requested = 16;
     } else if (requestedDepth == "32" || qualityPreset == "quality") {
         requested = 32;
-    // An explicit speed preset must materially reduce ZRLE work. Retina-sized
-    // sessions also need the same reduction under balanced+auto: live traces
-    // show RGB565 ZRLE inflate alone can exceed 300 ms under sustained load.
-    // Explicit 16/32-bit choices and the quality preset still win above.
     } else if (qualityPreset == "speed" ||
                desktopPixels > 4ULL * 1024ULL * 1024ULL) {
-        requested = 8;
+        // RGB565 reduces wire and decode work while retaining antialiasing
+        // shades. RGB332 is available as an explicit low-bandwidth choice.
+        requested = 16;
     }
     // Apple Screen Sharing advertises RFB 3.3 but closes the socket immediately
     // after receiving RGB332 followed by the initial framebuffer request. RFB
@@ -1168,7 +1283,16 @@ ZrleInflater::~ZrleInflater() = default;
 bool ZrleInflater::inflateChunk(const uint8_t* compressed, size_t compressedSize,
                                 size_t maxOutputBytes, std::vector<uint8_t>& output,
                                 std::string& error) {
-    output.clear();
+    size_t used = 0;
+    const bool ok = inflateInto(compressed, compressedSize, maxOutputBytes, output, used, error);
+    output.resize(used);
+    return ok;
+}
+
+bool ZrleInflater::inflateInto(const uint8_t* compressed, size_t compressedSize,
+                               size_t maxOutputBytes, std::vector<uint8_t>& storage,
+                               size_t& decodedSize, std::string& error) {
+    decodedSize = 0;
     if (compressed == nullptr || compressedSize == 0 ||
         compressedSize > static_cast<size_t>(std::numeric_limits<uInt>::max()) ||
         maxOutputBytes == 0) {
@@ -1198,43 +1322,38 @@ bool ZrleInflater::inflateChunk(const uint8_t* compressed, size_t compressedSize
         reinterpret_cast<const Bytef*>(compressed));
     impl_->stream.avail_in = static_cast<uInt>(compressedSize);
 
-    try {
-        if (output.capacity() < maxOutputBytes) {
-            output.reserve(maxOutputBytes);
-        }
-    } catch (const std::bad_alloc&) {
-        error = "VNC ZRLE decompressed allocation failed";
-        return false;
-    }
-
-    constexpr size_t kInflateChunkBytes = 64U * 1024U;
-    std::array<uint8_t, kInflateChunkBytes> buffer = {0};
+    size_t written = 0;
+    uint8_t overflowProbe;
     while (true) {
-        impl_->stream.next_out = reinterpret_cast<Bytef*>(buffer.data());
-        impl_->stream.avail_out = static_cast<uInt>(buffer.size());
+        const bool atLimit = written == maxOutputBytes;
+        if (!atLimit && written == storage.size()) {
+            // Grow on actual output, never on the framebuffer dimensions alone.
+            const size_t growth = written ? written :
+                std::max<size_t>(64, std::min<size_t>(compressedSize, 256 * 1024) * 4);
+            try {
+                storage.resize(written + std::min(growth, maxOutputBytes-written));
+            } catch (const std::bad_alloc&) {
+                error = "VNC ZRLE decompressed allocation failed";
+                return false;
+            }
+        }
+        const size_t available = atLimit ? 1 : std::min(storage.size(), maxOutputBytes) - written;
+        const auto room = static_cast<uInt>(std::min<size_t>(available, std::numeric_limits<uInt>::max()));
+        impl_->stream.next_out = atLimit ? &overflowProbe : storage.data() + written;
+        impl_->stream.avail_out = room;
         const uInt beforeInput = impl_->stream.avail_in;
         const int result = inflate(&impl_->stream, Z_SYNC_FLUSH);
-        const size_t produced = buffer.size() - impl_->stream.avail_out;
-        if (produced > maxOutputBytes - output.size()) {
-            output.clear();
+        const size_t produced = room - impl_->stream.avail_out;
+        if (atLimit && produced) {
             error = "VNC ZRLE decompressed output exceeds the safe limit";
             return false;
         }
-        try {
-            output.insert(output.end(), buffer.begin(),
-                          buffer.begin() + static_cast<std::ptrdiff_t>(produced));
-        } catch (const std::bad_alloc&) {
-            output.clear();
-            error = "VNC ZRLE decompressed allocation failed";
-            return false;
-        }
+        written += produced;
         if (result == Z_STREAM_END) {
-            output.clear();
             error = "VNC ZRLE stream ended before the RFB connection";
             return false;
         }
         if (result != Z_OK && result != Z_BUF_ERROR) {
-            output.clear();
             error = "VNC ZRLE compressed stream is malformed";
             return false;
         }
@@ -1244,21 +1363,15 @@ bool ZrleInflater::inflateChunk(const uint8_t* compressed, size_t compressedSize
             break;
         }
         if (beforeInput == impl_->stream.avail_in && produced == 0) {
-            output.clear();
             error = "VNC ZRLE inflater made no progress";
             return false;
         }
-        if (output.size() == maxOutputBytes && (!inputConsumed || !outputRoom)) {
-            output.clear();
-            error = "VNC ZRLE decompressed output reaches an unsafe boundary";
-            return false;
-        }
     }
-    if (impl_->stream.avail_in != 0 || output.empty()) {
-        output.clear();
+    if (impl_->stream.avail_in != 0 || written == 0) {
         error = "VNC ZRLE compressed rectangle is truncated";
         return false;
     }
+    decodedSize = written;
     return true;
 }
 

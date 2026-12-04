@@ -37,6 +37,7 @@ add_custom_target(remotedesk_build_identity ALL
 # -- 通用工具 --
 set(COMMON_SOURCES
     common/fold_mesh_dial.cpp
+    common/system_vpn_dial.cpp
     common/fold_mesh_napi.cpp
     common/endpoint_address_policy.cpp
     common/happy_eyeballs_connector.cpp
@@ -499,6 +500,7 @@ if(RDP_BUILD_TESTS)
         vnc/vnc_rfb_protocol.cpp
         vnc/vnc_certificate_probe.cpp
         common/fold_mesh_dial.cpp
+        common/system_vpn_dial.cpp
         vnc/vnc_transport.cpp
         vnc/vnc_rfb_engine.cpp
         vnc/vnc_adapter.cpp

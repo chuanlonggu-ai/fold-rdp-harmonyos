@@ -49,6 +49,7 @@ public:
     bool        sendKeyEvents(const std::vector<RemoteKeyEvent>& events) override;
     bool        supportsCodec(CodecType codec) override;
     std::vector<CodecType> supportedCodecs() override;
+    bool        presentIfCurrent(uint64_t serial, const std::function<void()>& draw);
     void        setVideoCallback(VideoFrameCallback callback) override;
     void        setAudioCallback(AudioDataCallback callback) override;
     void        setConnectionStateCallback(ConnectionStateCallback callback) override;
@@ -88,7 +89,8 @@ public:
     void        requestFrameRefresh() override;
     SessionTrafficSnapshot getTrafficStats() override;
     bool setRequestFps(int fps);
-    void setMonitorRegions(const VncMonitorSelection& selection, bool refresh = false);
+    bool setMonitorRegion(const VncMonitorRegion& region, bool visible, bool refresh = false);
+    void desktopSize(int& width, int& height);
     std::string screenLayout();
     int         monitorCount();
     int         currentMonitor();

@@ -46,6 +46,8 @@ struct ConnectOptions final {
     std::function<bool()> cancelled;
     std::size_t maxCandidates = 16;
     bool restoreBlocking = true;
+    // Called for each new socket before connect(), including IPv4/IPv6 retries.
+    std::function<bool(int, const ResolvedAddress&)> prepareSocket;
 #if defined(RDP_TESTS_ONLY)
     /** Deterministic seam for cancellation after winner flag restoration. */
     std::function<void()> afterRestoreForTest;
@@ -77,7 +79,8 @@ ResolveResult ResolveTcpAddresses(
     std::chrono::steady_clock::time_point deadline,
     const std::function<bool()>& cancelled = {},
     int family = AF_UNSPEC,
-    std::size_t maxCandidates = 16);
+    std::size_t maxCandidates = 16,
+    int networkId = 0);
 
 // Races non-blocking sockets under one absolute deadline. The first success
 // wins and every losing descriptor is closed before this function returns.

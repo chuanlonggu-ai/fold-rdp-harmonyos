@@ -1,4 +1,5 @@
 #include "fold_mesh_dial.h"
+#include "system_vpn_dial.h"
 
 #include <algorithm>
 #include <array>
@@ -172,10 +173,16 @@ int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::functio
     }
     return connectLoopback(*request, deadline, cancelled);
 }
-std::string ProbeVncBanner(const char* host, uint16_t port, uint32_t timeoutMs) {
+int DialVnc(const char* host, uint16_t port, uint32_t timeoutMs, const std::function<bool()>& cancelled,
+            bool systemVpn, std::string* failure) {
+    if (systemVpn) return remotedesk::net::DialSystemVpn(host, port, timeoutMs, cancelled, failure);
+    return Dial(host, port, timeoutMs, cancelled, failure);
+}
+
+std::string ProbeVncBanner(const char* host, uint16_t port, uint32_t timeoutMs, bool systemVpn) {
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
     std::string failure;
-    const int fd = Dial(host, port, timeoutMs, {}, &failure);
+    const int fd = DialVnc(host, port, timeoutMs, {}, systemVpn, &failure);
     if (fd < 0) return failure;
     char banner[12]{};
     size_t used = 0;

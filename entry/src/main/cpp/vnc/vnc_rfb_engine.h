@@ -8,7 +8,7 @@
 #include "vnc_cursor_protocol.h"
 #include "vnc_rfb_protocol.h"
 #include "vnc_transport.h"
-#include "vnc_monitor_region.h"
+#include "vnc_copy_region.h"
 
 #include <atomic>
 #include <chrono>
@@ -74,9 +74,14 @@ public:
         return {state() == ConnectionState::CONNECTED, generation, transport_.receivedBytes(),
             transport_.sentBytes(), "vnc-transport-payload"};
     }
-    void setMonitorRegions(const VncMonitorSelection& selection, bool refresh = false);
+    bool setMonitorRegion(const VncMonitorRegion& region, bool visible, bool refresh = false);
+    void desktopSize(int& width, int& height) const {
+        std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+        width = framebufferWidth_;
+        height = framebufferHeight_;
+    }
     std::string screenLayout() const {
-        std::lock_guard<std::mutex> lock(layoutMutex_);
+        std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
         return screenLayout_;
     }
     int monitorCount() const;
@@ -98,6 +103,7 @@ public:
     // Own a connected test stream and exercise the production FBU decoder.
     bool initializeUpdateStreamForTesting(int socketFd, int width, int height);
     bool receiveUpdateForTesting(bool& requestPipelined, std::string& error);
+    bool receiveLoopForTesting(std::string& error) { return receiveLoop(error); }
     void armMonitorSwitchForTesting(int monitor, int fencePhase = 1);
 #endif
 
@@ -110,11 +116,12 @@ private:
     bool sendClientInit(std::string& error);
     bool initializeServer(std::string& error);
     bool sendPixelFormatAndEncodings(std::string& error);
-    bool sendFramebufferUpdateRequest(bool incremental, std::string& error);
+    bool sendFramebufferUpdateRequest(bool incremental, std::string& error,
+                                      bool* pipelined = nullptr, bool orderedFull = false);
     bool receiveLoop(std::string& error);
     bool receiveFramebufferUpdate(bool& requestPipelined, std::string& error);
     bool receiveRawRectangle(int x, int y, int width, int height, std::string& error);
-    bool receiveCopyRectangle(int x, int y, int width, int height, std::string& error);
+    bool receiveCopyRectangle(int x, int y, int width, int height, bool& missingSource, std::string& error);
     bool receiveZrleRectangle(int x, int y, int width, int height,
                               bool pipelineNextRequest, bool& requestPipelined,
                               std::string& error);
@@ -133,7 +140,8 @@ private:
     bool writeU16(uint16_t value, std::string& error);
     bool writeU32(uint32_t value, std::string& error);
     bool writeI32(int32_t value, std::string& error);
-    void emitFrame(int dirtyX, int dirtyY, int dirtyWidth, int dirtyHeight);
+    void emitFrame(int dirtyX, int dirtyY, int dirtyWidth, int dirtyHeight,
+                   const RawFrameDamage* damage = nullptr);
     bool validRectangle(int x, int y, int width, int height) const;
     bool resizeFramebuffer(int width, int height, std::string& error);
     uint32_t decodePixel(const uint8_t* data) const;
@@ -173,8 +181,8 @@ private:
     std::vector<uint8_t> zrleCompressedBuffer_;
     std::vector<uint8_t> zrleDecodedBuffer_;
     std::vector<uint8_t> framebuffer_;
-    mutable std::mutex layoutMutex_;
-    std::string screenLayout_;
+    std::string screenLayout_; // guarded by framebufferRequestMutex_
+    std::vector<VncMonitorRegion> reportedRegions_;
     int framebufferWidth_ = 0;
     int framebufferHeight_ = 0;
     int effectiveColorDepth_ = 0;
@@ -182,17 +190,28 @@ private:
     mutable std::mutex inputMutex_;
     mutable std::mutex writeMutex_;
     mutable std::mutex framebufferRequestMutex_;
-    std::vector<VncMonitorRegion> requestRegions_; // guarded by framebufferRequestMutex_
-    size_t nextRegion_ = 0;
-    size_t fullRequestsLeft_ = 0;
+    VncMonitorRegion requestRegion_; // guarded by framebufferRequestMutex_
+    bool needsFullRegion_ = true;
+    // Full refreshes can supersede an unanswered incremental request. A
+    // server may reply separately or coalesce both into a single update.
+    uint64_t requestSerial_ = 0;
+    unsigned pendingRequests_ = 0; // guarded by framebufferRequestMutex_
+    bool pendingFull_ = false;
+    bool awaitingCoalescedReply_ = false; // receive thread only
+    uint64_t regionRevision_ = 0; // guarded by framebufferRequestMutex_
+    VncCopyRegion copyRegion_; // receive thread only
+    bool copyRectDisabled_ = false;
+    unsigned copyRepairRequests_ = 0;
+    std::condition_variable requestWake_;
     std::atomic<int> requestFps_{30};
-    bool discoveringRegion_ = false;
     bool negotiated33_ = false;
     int negotiatedMinor_ = 3;
     std::atomic<bool> keepLocalCursorDuringBootstrap_ {true};
     int ioTimeoutMs_ = 30000;
     int idleTimeoutMs_ = 5000;
     uint64_t diagServerMessages_ = 0;
+    std::chrono::steady_clock::time_point updateStart_{};
+    int64_t updateZrleDecodeUs_ = 0;
     uint64_t diagFramebufferUpdates_ = 0;
     uint64_t diagFrames_ = 0;
     uint64_t diagTimeouts_ = 0;

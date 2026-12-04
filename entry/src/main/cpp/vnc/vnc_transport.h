@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -29,6 +30,7 @@ struct VncTransportConfig {
     // It is normally the direct host or the selected gateway host.
     std::string serverName;
     bool tls = false;
+    bool systemVpn = false;
     int connectTimeoutMs = 10000;
     std::string expectedCertificateFingerprintSha256;
     // Shared with the owning connection attempt so close/cancel can produce a
@@ -55,6 +57,7 @@ public:
     bool connect(const VncTransportConfig& config, std::string& error);
     bool readExact(uint8_t* destination, size_t size, int timeoutMs, std::string& error);
     bool writeAll(const uint8_t* source, size_t size, std::string& error);
+    void interrupt(); // Wake I/O without releasing the worker-owned socket or SSL object.
     void close();
     bool isOpen() const;
     uint64_t receivedBytes() const { return received_.load(std::memory_order_relaxed); }
@@ -79,6 +82,11 @@ private:
     bool validatePeerCertificate(const std::string& expectedFingerprint, std::string& error);
     bool websocketHandshake(const VncTransportConfig& config, std::string& error);
     bool readRaw(uint8_t* destination, size_t size, int timeoutMs, std::string& error);
+    bool readSome(uint8_t* destination, size_t capacity, size_t& received,
+                  int timeoutMs, std::string& error);
+    // A single reader owns these bytes from the current, authenticated stream.
+    std::array<uint8_t, 16384> readBuffer_{};
+    size_t readOffset_ = 0, readEnd_ = 0;
     bool writeRaw(const uint8_t* source, size_t size, std::string& error);
     bool readWebSocketBytes(uint8_t* destination, size_t size, int timeoutMs, std::string& error);
     bool writeWebSocketFrame(uint8_t opcode, const uint8_t* source, size_t size,
@@ -90,6 +98,11 @@ private:
     static std::string lower(std::string value);
     static bool constantTimeEqual(const std::string& left, const std::string& right);
 
+    void attachSocket(int fd);
+    std::mutex socketLifetimeMutex_;
+    std::atomic<bool> interrupted_{false}; // Also observed while draining the read buffer.
+    int interruptReadFd_ = -1;
+    int interruptWriteFd_ = -1;
     int socketFd_ = -1;
     bool tls_ = false;
     bool websocket_ = false;
@@ -102,6 +115,7 @@ private:
     std::function<void()> afterConnectRestoreForTesting_;
 #endif
     std::mutex writeMutex_;
+    std::mutex sslIoMutex_; // Only around a nonblocking SSL call and its error lookup.
     std::vector<uint8_t> websocketIncoming_;
     size_t websocketIncomingOffset_ = 0;
 };

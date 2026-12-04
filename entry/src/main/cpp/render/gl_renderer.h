@@ -12,6 +12,7 @@
 #define GL_RENDERER_H
 
 #include "rdp/rdp_presentation_metrics.h"
+#include "raw_frame_damage.h"
 #include "native_image_context_policy.h"
 #include "video_perf_counters.h"
 
@@ -90,7 +91,8 @@ public:
                                      int stride, uint64_t generation);
     RdpPresentMetrics PresentRawBGRARect(const uint8_t* bgraData, int width, int height,
                                          int stride, int dirtyX, int dirtyY,
-                                         int dirtyWidth, int dirtyHeight, uint64_t generation);
+                                         int dirtyWidth, int dirtyHeight, uint64_t generation,
+                                         const RawFrameDamage* regions = nullptr);
     // Present a compact dirty rectangle whose pixel buffer contains only the
     // rectangle rows, while width/height still describe the full desktop.
     RdpPresentMetrics PresentRawBGRARectCompact(const uint8_t* bgraData, size_t size,
@@ -332,7 +334,8 @@ private:
                                             int stride, bool useDirtyRect, int dirtyX,
                                             int dirtyY, int dirtyWidth, int dirtyHeight,
                                             uint64_t generation, size_t dataSize = 0,
-                                            bool compactDirtyBuffer = false);
+                                            bool compactDirtyBuffer = false,
+                                            const RawFrameDamage* regions = nullptr);
     RdpPresentMetrics RenderRetainedFrameLocked(uint64_t expectedGeneration);
 };
 
@@ -396,7 +399,7 @@ namespace RendererNapi {
                                                const uint8_t* data, size_t size, int width,
                                                int height, int stride, int dirtyX, int dirtyY,
                                                int dirtyWidth, int dirtyHeight,
-                                               uint64_t generation);
+                                               uint64_t generation, const RawFrameDamage* regions = nullptr);
     RdpPresentMetrics PresentRawBgraRectCompactActive(
         const uint8_t* data, size_t size, int width, int height, int stride,
         int dirtyX, int dirtyY, int dirtyWidth, int dirtyHeight, uint64_t generation);

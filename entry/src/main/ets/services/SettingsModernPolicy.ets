@@ -1,3 +1,4 @@
+import { vncSecurityPolicyLabel } from './VncModelPolicy';
 import {
   SETTINGS_SECTION_ABOUT,
   SETTINGS_SECTION_APPEARANCE,
@@ -191,7 +192,7 @@ export function settingsVncTransportLabel(transport: string): string {
 }
 
 export function settingsVncSecurityLabel(policy: string): string {
-  return policy === 'secure_only' ? '仅 TLS' : 'TLS 或BackToPC';
+  return vncSecurityPolicyLabel(policy);
 }
 
 /** VNC 显示与画面 as its sheet names the choice (displayScaleMode, not the legacy scalingMode). */

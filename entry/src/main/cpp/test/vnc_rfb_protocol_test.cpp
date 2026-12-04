@@ -698,39 +698,6 @@ RDP_TEST_CASE(vnc_wide_texture_keeps_edges_and_rebuilds_on_surface_change) {
     RDP_ASSERT(upload.data == frame.data);
 }
 
-RDP_TEST_CASE(monitor_frames_preserve_offset_dirty_updates_and_closed_window_isolation) {
-    VncMonitorFrames views;
-    const int left = views.subscribe(6, 5, 0, 0, 2, 4);
-    const int right = views.subscribe(6, 5, 2, 1, 4, 4);
-    RDP_ASSERT(left && right);
-    RDP_ASSERT_EQ(views.subscribe(6, 5, 3, 1, 4, 4), 0);
-    std::vector<uint32_t> pixels(30);
-    for (size_t i = 0; i < pixels.size(); ++i) pixels[i] = static_cast<uint32_t>(i);
-    VideoFrame f{};
-    f.data = reinterpret_cast<uint8_t*>(pixels.data()); f.size = pixels.size()*4;
-    f.width = 6; f.height = 5; f.stride = 24; f.dirtyX = -1;
-    views.publish(f);
-    uint32_t last = 0;
-    views.read(right, 0, [&](const VncMonitorFrames::View& v) {
-        uint32_t first, end;
-        std::memcpy(&first, v.pixels.data(), 4);
-        std::memcpy(&end, v.pixels.data()+v.pixels.size()-4, 4);
-        RDP_ASSERT_EQ(first, 8U); RDP_ASSERT_EQ(end, 29U); last = v.sequence;
-    });
-    RDP_ASSERT(last > 0);
-    pixels[29] = 47; f.dirtyX = 5; f.dirtyY = 4; f.dirtyWidth = 1; f.dirtyHeight = 1;
-    views.publish(f);
-    bool got = false;
-    views.read(right,last,[&](const VncMonitorFrames::View& v) {
-        uint32_t end; std::memcpy(&end,v.pixels.data()+v.pixels.size()-4,4);
-        RDP_ASSERT_EQ(end,47U); got = true;
-    });
-    RDP_ASSERT(got);
-    views.remove(right);
-    RDP_ASSERT(!views.read(right,0,[](const VncMonitorFrames::View&){}));
-    RDP_ASSERT(views.read(left,0,[](const VncMonitorFrames::View&){}));
-}
-
 RDP_TEST_CASE(vnc_selected_screen_requests_pixels_at_its_original_origin) {
     const auto req = VncRfbProtocol::buildFramebufferUpdateRequest(true, 3840, 2160, 4608, 110);
     const std::vector<uint8_t> expected{3, 1, 18, 0, 0, 110, 15, 0, 8, 112};
@@ -742,23 +709,55 @@ RDP_TEST_CASE(vnc_selected_screen_requests_pixels_at_its_original_origin) {
     }
 }
 
-RDP_TEST_CASE(vnc_visible_windows_request_separate_displays_and_pause_when_hidden) {
-    VncMonitorFrames views;
-    VncMonitorRegion left{8448,2270,0,0,2048,1152};
-    VncMonitorRegion right{8448,2270,4608,110,3840,2160};
-    views.setMain(left, true);
-    const int child = views.subscribe(right.dw, right.dh, right.x, right.y, right.w, right.h);
-    auto screens = views.selection().screens;
-    RDP_ASSERT_EQ(screens.size(), 2u);
-    RDP_ASSERT(screens[0] == left && screens[1] == right);
-    views.setMain(right, true);
-    RDP_ASSERT_EQ(views.selection().screens.size(), 1u);
-    views.setMain(left, false);
-    RDP_ASSERT(views.selection().screens.front() == right);
-    views.remove(child);
-    RDP_ASSERT(views.selection().screens.empty());
-    views.setMain(left, true);
-    RDP_ASSERT(views.selection().screens.front() == left);
+RDP_TEST_CASE(vnc_automatic_1440p_texture_preserves_single_pixel_text_strokes) {
+    VideoFrame src{}, upload{};
+    src.width = 2560;
+    src.height = 1440;
+    src.stride = src.width * 4;
+    std::vector<uint8_t> pixels(static_cast<size_t>(src.stride) * src.height, 0);
+    const size_t start = 721 * src.stride + 137 * 4;
+    pixels[start] = 255;
+    pixels[start + 8] = 255;
+    src.data = pixels.data();
+    src.size = pixels.size();
+    VncTextureFrame texture;
+    RDP_ASSERT(texture.prepare(src, 1, upload));
+    RDP_ASSERT_EQ(upload.width, src.width);
+    RDP_ASSERT_EQ(upload.height, src.height);
+    RDP_ASSERT(upload.data == src.data);
+    RDP_ASSERT_EQ(upload.data[start], 255);
+    RDP_ASSERT_EQ(upload.data[start + 4], 0);
+    RDP_ASSERT_EQ(upload.data[start + 8], 255);
+    // Explicit per-screen resolution remains effective, including returning to automatic.
+    RDP_ASSERT(texture.prepare(src, 1, upload, 1280, 720));
+    RDP_ASSERT_EQ(upload.width, 1280);
+    RDP_ASSERT(texture.prepare(src, 1, upload));
+    RDP_ASSERT(upload.data == src.data);
+}
+
+RDP_TEST_CASE(vnc_only_selected_screen_renders_with_its_output_resolution) {
+    VncScreenView view{{12,4,4,1,6,3}, 3, 2, false};
+    RDP_ASSERT(!view.acceptsFrame(12,4));
+    view.visible = true;
+    RDP_ASSERT(view.acceptsFrame(12,4) && !view.acceptsFrame(16,4));
+    RDP_ASSERT(view.validOutput());
+    std::vector<uint32_t> pixels(48);
+    for (size_t i=0; i<pixels.size(); ++i) pixels[i] = i;
+    VideoFrame src{}, crop{}, out{};
+    src.width=12; src.height=4; src.stride=48;
+    src.size=pixels.size()*4; src.data=reinterpret_cast<uint8_t*>(pixels.data());
+    VncMainMonitorFrame main;
+    VncTextureFrame texture;
+    RDP_ASSERT(main.prepare(src,view.region,crop));
+    RDP_ASSERT(texture.prepare(crop,1,out,3,2));
+    RDP_ASSERT_EQ(out.width,3); RDP_ASSERT_EQ(out.height,2);
+    RDP_ASSERT_EQ(out.data[0],16); RDP_ASSERT_EQ(out.data[20],45);
+    src.dirtyX=9; src.dirtyY=3; src.dirtyWidth=1; src.dirtyHeight=1;
+    pixels[45]=99;
+    RDP_ASSERT(main.prepare(src,view.region,crop));
+    RDP_ASSERT(texture.prepare(crop,1,out,3,2));
+    RDP_ASSERT_EQ(out.dirtyX,2); RDP_ASSERT_EQ(out.dirtyY,1);
+    RDP_ASSERT_EQ(out.data[20],99);
 }
 
 RDP_TEST_CASE(vnc_native_monitor_uses_full_detail_and_maps_dirty_offsets) {
@@ -769,12 +768,70 @@ RDP_TEST_CASE(vnc_native_monitor_uses_full_detail_and_maps_dirty_offsets) {
     VncMainMonitorFrame texture;
     pixels[(3*12+9)*4]=231;
     RDP_ASSERT(texture.prepare(src, main, dst));
-    RDP_ASSERT_EQ(dst.stride, 24);
-    RDP_ASSERT_EQ(dst.data[(2*6+5)*4], 231);
+    RDP_ASSERT_EQ(dst.stride, src.stride);
+    RDP_ASSERT(dst.data == src.data + src.stride + 4 * 4);
+    RDP_ASSERT_EQ(dst.data[2 * dst.stride + 5 * 4], 231);
     src.dirtyX=0; src.dirtyY=0; src.dirtyWidth=2; src.dirtyHeight=2;
     RDP_ASSERT(!texture.prepare(src, main, dst));
     src.dirtyX=8; src.dirtyY=2;
     RDP_ASSERT(texture.prepare(src, main, dst));
     RDP_ASSERT_EQ(dst.dirtyX, 4);
     RDP_ASSERT_EQ(dst.dirtyY, 1);
+}
+
+RDP_TEST_CASE(vnc_padded_view_on_last_row_and_native_surface_recovery) {
+    std::vector<uint8_t> pixels(12 * 4 * 4);
+    VideoFrame desktop, cropped, upload;
+    desktop.width = 12; desktop.height = 4; desktop.stride = 48;
+    desktop.data = pixels.data(); desktop.size = pixels.size();
+    VncMainMonitorFrame monitor;
+    VncTextureFrame texture;
+    const VncMonitorRegion right{12, 4, 6, 1, 6, 3};
+    desktop.dirtyX = 11; desktop.dirtyY = 3;
+    desktop.dirtyWidth = desktop.dirtyHeight = 1;
+    for (uint64_t surface : {1, 1, 2, 2}) {
+        RDP_ASSERT(monitor.prepare(desktop, right, cropped));
+        RDP_ASSERT(cropped.data + cropped.size == desktop.data + desktop.size);
+        RDP_ASSERT(texture.prepare(cropped, surface, upload));
+        // Every invalidation must re-upload all pixels even for an unchanged
+        // native-size texture with only one new dirty pixel.
+        texture.invalidate();
+        RDP_ASSERT(texture.prepare(cropped, surface, upload));
+        RDP_ASSERT_EQ(upload.dirtyX, -1);
+        RDP_ASSERT_EQ(upload.dirtyWidth, 6);
+        RDP_ASSERT(monitor.prepare(desktop, right, cropped));
+        RDP_ASSERT(texture.prepare(cropped, surface, upload));
+        RDP_ASSERT_EQ(upload.dirtyX, 5);
+        RDP_ASSERT_EQ(upload.dirtyY, 2);
+    }
+    RDP_ASSERT(texture.prepare(cropped, 3, upload));
+    RDP_ASSERT_EQ(upload.dirtyX, -1);
+    --cropped.size;
+    RDP_ASSERT(!texture.prepare(cropped, 3, upload));
+    --desktop.size;
+    RDP_ASSERT(!monitor.prepare(desktop, right, cropped));
+}
+
+RDP_TEST_CASE(vnc_screen_receipts_ignore_retired_selections_and_hidden_windows) {
+    VncScreenPresentation state;
+    const VncScreenView left{{400, 100, 0, 0, 200, 100}, 0, 0, true};
+    VncScreenView right{{400, 100, 200, 0, 200, 100}, 0, 0, true};
+    uint64_t old, active;
+    RDP_ASSERT(state.select(left, old));
+    for (int i = 0; i < 100; ++i) {
+        const auto& next = i % 2 == 0 ? right : left;
+        RDP_ASSERT(state.select(next, active));
+        state.record(old, true);
+        state.rejectSelection(old);
+        RDP_ASSERT(!state.ready(400, 100));
+        RDP_ASSERT(state.snapshot().view.visible);
+        state.record(active, true);
+        RDP_ASSERT(state.ready(400, 100));
+        RDP_ASSERT(!state.ready(600, 100));
+        old = active;
+    }
+    right.visible = false;
+    RDP_ASSERT(state.select(right, active));
+    state.record(old, true);
+    RDP_ASSERT(!state.ready(400, 100));
 }

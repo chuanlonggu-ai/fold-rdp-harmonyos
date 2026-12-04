@@ -14,6 +14,15 @@ export interface VncConnectionErrorDiagnosis {
 
 export function diagnoseVncConnectionError(nativeMessage: string): VncConnectionErrorDiagnosis {
   const message: string = nativeMessage.trim();
+  if (message.includes('E-VNC-VPN-ROUTE')) {
+    return { title: '系统 VPN 没有到这台电脑的组网路由', detail: '请连接组网工具，确认它允许远程桌面访问目标电脑的组网地址。', code: 'E-VNC-VPN-ROUTE' };
+  }
+  if (message.includes('E-VNC-VPN-DNS')) {
+    return { title: '系统 VPN 无法解析主机名', detail: '检查组网 DNS，或填写目标电脑的组网 IP。', code: 'E-VNC-VPN-DNS' };
+  }
+  if (message.includes('E-VNC-VPN-CONNECT')) {
+    return { title: '通过系统 VPN 连接 VNC 失败', detail: '核对组网访问权限、主机屏幕共享和 VNC 端口。', code: 'E-VNC-VPN-CONNECT' };
+  }
   if (message.includes('E-VNC-MESH-service')) {
     return { title: '远程桌面服务未就绪', detail: '打开 BackToPC，确认组网已连接，并等待远程桌面服务就绪后重试。', code: 'E-VNC-MESH-service' };
   }
@@ -37,7 +46,7 @@ export function diagnoseVncConnectionError(nativeMessage: string): VncConnection
       code: 'E-VNC-MESH-REQUIRED' };
   }
   if (message.indexOf('E-VNC-MESH-GATEWAY') >= 0) {
-    return { title: 'VNC 网关无法验证目标桌面', detail: '请通过BackToPC直连目标电脑，或直接连接提供 TLS 的 VNC 主机。',
+    return { title: 'VNC 网关无法验证目标桌面', detail: '请通过加密组网直连目标电脑，或直接连接提供 TLS 的 VNC 主机。',
       code: 'E-VNC-MESH-GATEWAY' };
   }
   if (message.indexOf('VNC desktop size is outside the safe limit') >= 0 ||
@@ -53,7 +62,7 @@ export function diagnoseVncConnectionError(nativeMessage: string): VncConnection
   if (message.indexOf('SSL routines::wrong version number') >= 0) {
     return {
       title: 'VNC TLS 配置不匹配',
-      detail: '目标端口返回的是明文 RFB。Mac 屏幕共享测试请关闭主机 TLS，通过BackToPC直连已授权的 Mac；只有目标端确实提供 TLS 时才开启 TLS。',
+      detail: '目标端口返回的是明文 RFB。Mac 屏幕共享测试可在主机设置选择系统 VPN 或 BackToPC，使用 Mac 的组网地址连接；只有目标端确实提供 TLS 时才开启 TLS。',
       code: 'E-VNC-TLS-VERSION'
     };
   }

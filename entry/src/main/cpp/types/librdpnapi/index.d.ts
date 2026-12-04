@@ -1,4 +1,4 @@
-export function probeMeshVnc(host: string, port: number): Promise<string>;
+export function probeMeshVnc(host: string, port: number, systemVpn?: boolean): Promise<string>;
 export function installMeshDialPublisher(publish: (id: string, host: string, port: number, timeoutMs: number) => void): boolean;
 export function completeMeshDial(id: string, port: number, clientProof: string, serverProof: string, reason?: string): void;
 
@@ -574,8 +574,9 @@ export const VERSION: SessionVersionInfo;
   export function replayPendingRustDeskFrame(sessionId: number): boolean;
   export function getRustDeskDisplayCapabilities(sessionId: number): RustDeskDisplayCapabilities;
   export function setVncQualityPreset(sessionId: number, generation: number, fast: boolean): boolean;
-  export function vncMonitorView(sessionId: number, generation: number, operation: number,
-    arg: number, arg2?: number, x?: number, y?: number, w?: number, h?: number): VncMonitorResult | null;
+  export function setVncScreen(sessionId: number, generation: number, desktopWidth: number,
+    desktopHeight: number, x: number, y: number, width: number, height: number,
+    outputWidth: number, outputHeight: number, visible: number): boolean;
   export function getVncDisplayCapabilities(sessionId: number): VncDisplayCapabilities;
   export function switchVncDisplay(sessionId: number, monitor: number): boolean;
   export function attachRustDeskMultiCanvasPreview(sessionId: number, display: number,
@@ -1075,6 +1076,10 @@ export interface RdpDisplayLayoutResult {
 }
 
 export interface RustDeskDiagnosticsSnapshot {
+  vncUpdateUs?: number;
+  vncZrleUs?: number;
+  vncPresentUs?: number;
+  vncUploadBytes?: number;
   supported: boolean;
   sessionActive: boolean;
   protocolSnapshotAvailable: boolean;
@@ -1200,14 +1205,10 @@ export interface RustDeskDisplayInfo {
   resolutions: RustDeskDisplayResolution[];
 }
 
-export interface VncMonitorResult {
-  token: number;
-  sequence: number;
-  width: number;
-  height: number;
-  pixels: ArrayBuffer;
-}
 export interface VncDisplayCapabilities {
+  desktopWidth?: number;
+  desktopHeight?: number;
+  screenPresented?: boolean;
   screenLayout?: string;
   supported: boolean;
   mode: 'serverSelection' | 'unsupported';

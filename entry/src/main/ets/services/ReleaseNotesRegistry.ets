@@ -1,6 +1,6 @@
 
-export const CURRENT_RELEASE_VERSION: string = '1.2.13';
-export const CURRENT_RELEASE_VERSION_CODE: number = 1001027;
+export const CURRENT_RELEASE_VERSION: string = '1.2.25';
+export const CURRENT_RELEASE_VERSION_CODE: number = 1001039;
 
 export interface ReleaseNotePage {
   id: string;
@@ -16,7 +16,19 @@ export interface ReleaseNotePage {
 
 /** One-line summary shown under the version in the 1.1.6+ 「新功能」 list. */
 export function releaseHeadline(version: string): string {
-  if (version === CURRENT_RELEASE_VERSION) return '支持 RDP、SSH、VNC 和 Moonlight 连接。';
+  if (version === CURRENT_RELEASE_VERSION) return '添加 SSH 密钥和 2FA 验证器时可直接设置或解锁主密码。';
+  if (version === '1.2.24') return '改善 VNC 连续移动指针和触控板慢滚的输入节奏。';
+  if (version === '1.2.23') return '清晰档滚动时减少桌面空白区域的重复绘制。';
+  if (version === '1.2.22') return 'VNC 在显示上一帧时可继续解码，缩放时按实际变化区域刷新。';
+  if (version === '1.2.21') return 'VNC 仅更新实际变化的区域，检测已无响应的桌面。';
+  if (version === '1.2.20') return '文字清晰档支持 60 FPS，优化 VNC 多区域滚动和鼠标响应。';
+  if (version === '1.2.19') return 'VNC 在支持区域复制的主机上减少滚动传输，网络切换时更快结束旧连接。';
+  if (version === '1.2.18') return 'VNC 流畅档保留文字细节，优化连续滚动和切屏恢复。';
+  if (version === '1.2.17') return '普通 VNC 可通过系统 VPN 连接目标电脑。';
+  if (version === '1.2.16') return '修复通过 BackToPC 连接 VNC 时无法完成握手的问题。';
+  if (version === '1.2.15') return 'VNC 每次显示一块屏幕，可分别设置本地显示分辨率和缩放。';
+  if (version === '1.2.14') return 'Mac 解锁后继续按所选屏幕刷新 VNC 画面。';
+  if (version === '1.2.13') return '支持 RDP、SSH、VNC 和 Moonlight 连接。';
   if (version === '1.2.12') return '修复 Moonlight 加密串流启动，补充 SSH 凭据保存指引。';
   if (version === '1.2.11') return '检测已保存的 VNC 服务，按连接阶段定位故障。';
   if (version === '1.2.10') return '简化 RDP 连接确认，完善主机搜索右键菜单。';
@@ -34,6 +46,18 @@ export function releaseHeadline(version: string): string {
 
 export function pagesForReleasedVersion(version: string): ReleaseNotePage[] {
   if (version === CURRENT_RELEASE_VERSION) return currentReleasePages();
+  if (version === '1.2.24') return release1224Pages();
+  if (version === '1.2.23') return release1223Pages();
+  if (version === '1.2.22') return release1222Pages();
+  if (version === '1.2.21') return release1221Pages();
+  if (version === '1.2.20') return release1220Pages();
+  if (version === '1.2.19') return release1219Pages();
+  if (version === '1.2.18') return release1218Pages();
+  if (version === '1.2.17') return release1217Pages();
+  if (version === '1.2.16') return release1216Pages();
+  if (version === '1.2.15') return release1215Pages();
+  if (version === '1.2.14') return release1214Pages();
+  if (version === '1.2.13') return release1213Pages();
   if (version === '1.2.12') return release1212Pages();
   if (version === '1.2.11') return release1211Pages();
   if (version === '1.2.10') return release1210Pages();
@@ -58,6 +82,66 @@ export function currentReleasePageCount(): number {
 }
 
 function currentReleasePages(): ReleaseNotePage[] {
+  return [{ id: 'vault-save', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.lock_shield_fill'),
+    tag: '修复', title: '保存 SSH 密钥和 2FA 验证器', desc: '首次添加时设置主密码。密钥库锁定时可直接解锁，继续保存。' }];
+}
+
+function release1224Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-pointer-scroll', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '指针移动与触控板慢滚', desc: '连续移动时及时发送最新指针位置，物理触控板的小幅滚动按实际滚轮步数发送。' }];
+}
+
+function release1223Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-scroll-content', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '清晰档滚动刷新', desc: '滚动文档时跳过没有变化的桌面区域，减少文字解压和画面上传中的重复复制。' }];
+}
+
+function release1222Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-decode-display', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: 'VNC 连续解码与显示', desc: '连续滚动时可在显示上一帧的同时接收后续画面。文字更新使用专门的解码路径，缩放时只重绘变化的区域。' }];
+}
+
+function release1221Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-region-updates', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '按变化区域刷新 VNC 桌面', desc: '合并读取连续的小更新，分开上传相距较远的变化区域。桌面长时间没有响应时先请求刷新，再提示连接中断。' }];
+}
+
+function release1220Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-clear-motion', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '文字清晰档支持 60 FPS', desc: 'VNC 提前请求下一次桌面更新，加快文字滚动解码，鼠标从静止开始移动时立即发送位置。' }];
+}
+
+function release1219Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-scroll-copy', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '减少滚动时的传输', desc: '主机支持区域复制时，使用已收到的单屏像素刷新移动区域。网络切换或断开时立即唤醒正在等待画面的旧连接。' }];
+}
+
+function release1218Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-native-scroll', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: 'VNC 滚动、文字和切屏', desc: '操作流畅模式保留所选屏幕的原始分辨率。拖动窗口时可提前请求下次更新，切屏后在新画面就绪时恢复输入。' }];
+}
+
+function release1217Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-system-vpn', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '通过系统 VPN 连接 VNC', desc: '在主机设置选择系统 VPN，使用目标电脑的组网地址检查端口和连接桌面。' }];
+}
+
+function release1216Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-mesh-dial-receipt', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '修复', title: '通过 BackToPC 连接 VNC', desc: '修复 VNC 客户端无法接收 BackToPC 拨号结果、在密码认证前超时的问题。' }];
+}
+
+function release1215Pages(): ReleaseNotePage[] {
+  return [{id:'vnc-single-display', symbol:$rawfile('icons/computer-desktop.svg'), glyph:$r('sys.symbol.display'),
+    tag:'改进', title:'VNC 单屏显示', desc:'点击编号切换屏幕，在显示设置中分别保存本地分辨率和缩放。主机没有提供布局时可输入单屏边界。'}];
+}
+
+function release1214Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-unlock-monitor', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '修复', title: 'Mac 解锁后保留 VNC 选屏', desc: '解锁前后桌面尺寸相同时，继续刷新已选屏幕，避免重新传输整个多屏桌面。' }];
+}
+
+function release1213Pages(): ReleaseNotePage[] {
   return [{ id: 'available-protocols', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
     tag: '调整', title: '可用连接方式', desc: '可通过 RDP 连接 Windows、通过 SSH 管理服务器、通过 VNC 控制桌面，或通过 Moonlight 串流。' }];
 }

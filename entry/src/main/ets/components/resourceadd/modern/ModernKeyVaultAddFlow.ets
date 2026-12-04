@@ -1,3 +1,4 @@
+import { KeyVaultWriteGate } from '../../KeyVaultWriteGate';
 import { promptAction } from '@kit.ArkUI';
 import { SshKey, SshKeyType } from '../../../model/SshKey';
 import { TotpEntry, TotpAlgorithm } from '../../../model/TotpEntry';
@@ -498,6 +499,12 @@ export struct ModernKeyVaultAddFlow {
   }
 
   build() {
+    KeyVaultWriteGate({ onClose: this.onClose }) {
+      this.formContent()
+    }
+  }
+
+  @Builder private formContent() {
     Column() {
       if (this.step === 'method') {
         ResourceFabPicker({ kind: this.resourceKind, onSelect: (option: string): void => { this.selectMethod(option); },

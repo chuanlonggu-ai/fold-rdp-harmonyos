@@ -296,7 +296,7 @@ export struct VncDiagnosticsHud {
         value: this.diagnostics.receivedFrames.toString() + ' / ' +
           this.diagnostics.presentedFrames.toString()
       })
-      this.metric({ label: '帧缓冲处理量', value: formatBytes(this.diagnostics.receivedBytes) })
+      this.metric({ label: '更新区域累计字节', value: formatBytes(this.diagnostics.receivedBytes) })
       this.metric({
         label: '服务器帧距今',
         value: this.diagnostics.lastFrameAgeMs >= 0 ?
@@ -311,6 +311,18 @@ export struct VncDiagnosticsHud {
         label: '送显拒绝',
         value: this.diagnostics.presentationRejected.toString()
       })
+      if ((this.diagnostics.vncUpdateUs ?? -1) >= 0) {
+        this.metric({
+          label: '本帧收取处理 / 其中 ZRLE',
+          value: ((this.diagnostics.vncUpdateUs ?? 0) / 1000).toFixed(1) + ' / ' +
+            ((this.diagnostics.vncZrleUs ?? 0) / 1000).toFixed(1) + ' ms'
+        })
+        this.metric({
+          label: '送显耗时 / 纹理上传量',
+          value: ((this.diagnostics.vncPresentUs ?? 0) / 1000).toFixed(1) + ' ms / ' +
+            formatTrafficBytes(this.diagnostics.vncUploadBytes ?? 0)
+        })
+      }
       if ((this.metricMask & 32) !== 0) {
         Divider().color('rgba(255,255,255,0.18)').margin({ top: 3, bottom: 3 })
         this.metric({

@@ -22,6 +22,8 @@ void Complete(const std::string& id, uint16_t port, const std::string& client, c
               const std::string& reason = {});
 int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::function<bool()>& cancelled,
          std::string* failure = nullptr);
-std::string ProbeVncBanner(const char* host, uint16_t port, uint32_t timeoutMs);
+int DialVnc(const char* host, uint16_t port, uint32_t timeoutMs, const std::function<bool()>& cancelled,
+            bool systemVpn, std::string* failure);
+std::string ProbeVncBanner(const char* host, uint16_t port, uint32_t timeoutMs, bool systemVpn = false);
 }
 #endif

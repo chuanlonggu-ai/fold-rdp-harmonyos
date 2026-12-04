@@ -6,7 +6,9 @@
 
 **远程桌面、终端、文件与串流，一个工作台就够。**
 
-1.2.13 启用 RDP、SSH/SFTP、VNC 和 Moonlight。RustDesk 实现保留在源码中，本发行版已关闭入口及连接适配器。
+1.2.25 在添加 SSH 密钥和 2FA 验证器时支持设置或解锁主密码。
+
+此版本启用 RDP、SSH/SFTP、VNC 和 Moonlight。RustDesk 实现保留在源码中，本发行版已关闭入口及连接适配器。
 
 本发行版基于 [RemoteDesktopHarmonyOS](https://github.com/Mydstiny/RemoteDesktopHarmonyOS)，面向鸿蒙 PC/2in1。公开联系邮箱为 153882928@qq.com。
 
@@ -84,7 +86,7 @@ cd fold-rdp-harmonyos
 ```
 
 > [!NOTE]
-> 本仓库提供折屏远程桌面 1.2.13 的对应源码。使用 DevEco Studio 26、HarmonyOS SDK API 26 和 arm64-v8a。安装 Rust 的 `aarch64-unknown-linux-ohos` 编译目标，配置 SDK 并在 ASCII 路径加载 `scripts/macos_env.sh`。先将 `build-profile.example.json5` 复制为项目根目录的 `build-profile.json5`。制作未签名的构建时，删除示例中的 `app.signingConfigs` 和 `app.products[].signingConfig` 两项。随后运行 `ohpm install --all` 和 `bash scripts/build_opus_ohos.sh arm64-v8a`，随后运行 `RD_FOLD_PC_ONLY=1 hvigorw --mode project -p product=default -p buildMode=release assembleApp --no-daemon`。发布签名由各发行者自行配置。
+> 本仓库提供折屏远程桌面 1.2.25 的对应源码。使用 DevEco Studio 26、HarmonyOS SDK API 26 和 arm64-v8a。安装 Rust 的 `aarch64-unknown-linux-ohos` 编译目标，配置 SDK 并在 ASCII 路径加载 `scripts/macos_env.sh`。先将 `build-profile.example.json5` 复制为项目根目录的 `build-profile.json5`。制作未签名的构建时，删除示例中的 `app.signingConfigs` 和 `app.products[].signingConfig` 两项。随后运行 `ohpm install --all` 和 `bash scripts/build_opus_ohos.sh arm64-v8a`，随后运行 `RD_FOLD_PC_ONLY=1 hvigorw --mode project -p product=default -p buildMode=release assembleApp --no-daemon`。发布签名由各发行者自行配置。
 
 <details>
 <summary><strong>1.2.1 开源免费版</strong></summary>

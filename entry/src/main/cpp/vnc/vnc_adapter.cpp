@@ -216,7 +216,11 @@ struct VncCallbackState {
             std::lock_guard<std::mutex> lock(mutex);
             callback = videoCallback;
         }
-        if (callback) callback(frame);
+        if (callback) {
+            VideoFrame identified = frame;
+            identified.vncConnectionSerial = expectedSerial;
+            callback(identified);
+        }
         endCallback();
         return static_cast<bool>(callback);
     }
@@ -1441,6 +1445,21 @@ bool VncAdapter::supportsCodec(CodecType codec) {
 std::vector<CodecType> VncAdapter::supportedCodecs() {
     return {CodecType::RAW_BGRA};
 }
+bool VncAdapter::presentIfCurrent(uint64_t serial, const std::function<void()>& draw) {
+    const auto state = impl_->callbackState;
+    if (!serial || !state->beginCallback(serial, nullptr)) return false;
+    struct Receipt {
+        VncCallbackState& state;
+        ~Receipt() { state.endCallback(); }
+    } receipt{*state};
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->state != ConnectionState::CONNECTED || state->activeEngine.expired()) return false;
+    }
+    draw();
+    return true;
+}
+
 void VncAdapter::setVideoCallback(VideoFrameCallback cb) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->videoCallback = cb;
@@ -1698,11 +1717,16 @@ bool VncAdapter::setRequestFps(int fps) {
     return true;
 }
 
-void VncAdapter::setMonitorRegions(const VncMonitorSelection& selection, bool refresh) {
+bool VncAdapter::setMonitorRegion(const VncMonitorRegion& region, bool visible, bool refresh) {
     std::shared_ptr<VncRfbEngine> engine;
     { std::lock_guard<std::mutex> lock(impl_->mutex); engine = impl_->engine; }
-    if (engine) engine->setMonitorRegions(selection, refresh);
+    return engine && engine->setMonitorRegion(region, visible, refresh);
 }
+void VncAdapter::desktopSize(int& width, int& height) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->engine) impl_->engine->desktopSize(width, height);
+}
+
 std::string VncAdapter::screenLayout() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->engine ? impl_->engine->screenLayout() : std::string();

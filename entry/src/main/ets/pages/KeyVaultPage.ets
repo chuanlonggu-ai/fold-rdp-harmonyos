@@ -4,6 +4,7 @@
  * 内嵌 HdsTabs: SSH 密钥 / 2FA 验证器
  * 非 @Entry, 作为 HostListPage 的第三个 Tab 内容。
  */
+import { KeyVaultWriteGate } from '../components/KeyVaultWriteGate';
 import { promptAction, curves } from '@kit.ArkUI';
 import { SshKey, SshKeyType } from '../model/SshKey';
 import { ExtensionLoader } from '../services/ExtensionLoader';
@@ -1080,7 +1081,9 @@ export struct KeyVaultPage {
   // ==================== 统一 Sheet Builder ====================
   @Builder unifiedSheet() {
     if (this.sheetMode === 0) {
-      this.addFormWrapper()
+      KeyVaultWriteGate({ onClose: (): void => { this.closeKeyVaultSheetByUser(); } }) {
+        this.addFormWrapper()
+      }
     } else if (this.sheetMode === 1) {
       this.addChoiceWrapper()
     } else if (this.sheetMode === 2) {

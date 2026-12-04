@@ -13,11 +13,23 @@ function containsPage(pages: ReleaseNotePage[], id: string): boolean {
 export default function releaseNotesRegistryTest(): void {
   describe('ReleaseNotesRegistry', (): void => {
     it('lists_the_current_fold_release_notes', 0, (): void => {
-      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.10');
+      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.25');
       const pages: ReleaseNotePage[] = pagesForReleasedVersion(CURRENT_RELEASE_VERSION);
-      expect(pages.length).assertEqual(2);
-      expect(currentReleasePageCount()).assertEqual(2);
-      expect(pages[0].id).assertEqual('rdp-connect-confirmation');
+      expect(pages.length).assertEqual(1);
+      expect(currentReleasePageCount()).assertEqual(1);
+      expect(pages[0].id).assertEqual('vault-save');
+      expect(pagesForReleasedVersion('1.2.24')[0].id).assertEqual('vnc-pointer-scroll');
+      expect(pagesForReleasedVersion('1.2.23')[0].id).assertEqual('vnc-scroll-content');
+      expect(pagesForReleasedVersion('1.2.22')[0].id).assertEqual('vnc-decode-display');
+      expect(pagesForReleasedVersion('1.2.21')[0].id).assertEqual('vnc-region-updates');
+      expect(pagesForReleasedVersion('1.2.20')[0].id).assertEqual('vnc-clear-motion');
+      expect(pagesForReleasedVersion('1.2.19')[0].id).assertEqual('vnc-scroll-copy');
+      expect(pagesForReleasedVersion('1.2.18')[0].id).assertEqual('vnc-native-scroll');
+      expect(pagesForReleasedVersion('1.2.17')[0].id).assertEqual('vnc-system-vpn');
+      expect(pagesForReleasedVersion('1.2.16')[0].id).assertEqual('vnc-mesh-dial-receipt');
+      expect(pagesForReleasedVersion('1.2.15')[0].id).assertEqual('vnc-single-display');
+      expect(pagesForReleasedVersion('1.2.14')[0].id).assertEqual('vnc-unlock-monitor');
+      expect(pagesForReleasedVersion('1.2.10')[0].id).assertEqual('rdp-connect-confirmation');
       expect(pagesForReleasedVersion('1.2.9')[0].id).assertEqual('verified-remote-transport');
       expect(pagesForReleasedVersion('1.2.8')[0].id).assertEqual('session-diagnostics-quality');
       expect(pagesForReleasedVersion('1.2.7')[0].id).assertEqual('vnc-primary-monitor');

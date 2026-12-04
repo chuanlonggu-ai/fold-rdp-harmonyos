@@ -66,6 +66,7 @@ import { VncHostService, VncHostView } from '../services/VncHostService';
 import { VncGatewayService } from '../services/VncGatewayService';
 import { VncGatewayView } from '../services/VncGatewayService';
 import {
+  vncSecurityPolicyHint,
   VncHostValues, VncTransport, VncRepeaterMode, VncScalingMode, VncSecurityPolicy,
   VncTrustCertificateMetadata, validateVncHost
 } from '../services/VncModelPolicy';
@@ -10624,7 +10625,8 @@ struct HostListPage {
         }
         if (!endpoint.tlsRequired) {
           if (endpoint.transport !== 'direct_tcp') throw new Error('E-VNC-MESH-GATEWAY');
-          const result = await FoldMeshDialService.probeVnc(endpoint.connectHost, endpoint.connectPort);
+          const result = await FoldMeshDialService.probeVnc(endpoint.connectHost, endpoint.connectPort,
+            endpoint.securityPolicy === 'system_vpn');
           if (result !== 'rfb') throw new Error(result);
           ok = true;
           vncResult = '端口 ' + endpoint.connectPort + ' 已返回 VNC 协议响应';
@@ -22181,18 +22183,25 @@ struct HostListPage {
           .backgroundColor(this.vncHostSecurityPolicy === 'secure_only' ? this.accentColor : this.pal().surface)
           .fontColor(this.vncHostSecurityPolicy === 'secure_only' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
           .onClick((): void => { this.vncHostSecurityPolicy = 'secure_only'; this.vncHostTls = true; })
-        Button('TLS 或BackToPC').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
-          .backgroundColor(this.vncHostSecurityPolicy !== 'secure_only' ? this.accentColor : this.pal().surface)
-          .fontColor(this.vncHostSecurityPolicy !== 'secure_only' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
-          .onClick((): void => { this.vncHostSecurityPolicy = 'trusted_network'; })
+        Button('系统 VPN').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
+          .backgroundColor(this.vncHostSecurityPolicy === 'system_vpn' ? this.accentColor : this.pal().surface)
+          .fontColor(this.vncHostSecurityPolicy === 'system_vpn' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
+          .onClick((): void => { this.vncHostSecurityPolicy = 'system_vpn'; this.vncHostTls = false; })
+        Button('BackToPC').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
+          .backgroundColor(this.vncHostSecurityPolicy !== 'system_vpn' && this.vncHostSecurityPolicy !== 'secure_only' ? this.accentColor : this.pal().surface)
+          .fontColor(this.vncHostSecurityPolicy !== 'system_vpn' && this.vncHostSecurityPolicy !== 'secure_only' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
+          .onClick((): void => { this.vncHostSecurityPolicy = 'trusted_network'; this.vncHostTls = false; })
       }.width('100%').margin({ bottom: 8 })
       Row() {
         Text('TLS').fontSize(13).fontColor(this.pal().text).fontFamily(this.font()).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.vncHostTls })
           .selectedColor(this.accentColor).scale({ x: 0.82, y: 0.82 })
-          .onChange((on: boolean): void => { this.vncHostTls = on; })
+          .onChange((on: boolean): void => {
+            this.vncHostTls = on;
+            if (!on && this.vncHostSecurityPolicy === 'secure_only') { this.vncHostSecurityPolicy = 'system_vpn'; }
+          })
       }.width('100%').margin({ bottom: 4 })
-      Text('关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。')
+      Text(vncSecurityPolicyHint(this.vncHostSecurityPolicy))
         .fontSize(10).fontColor(this.pal().text3).fontFamily(this.font())
     }.width('100%')
   }
@@ -23895,7 +23904,7 @@ struct HostListPage {
     const errors: string[] = validateVncHost(values);
     if (errors.length > 0) { this.sheetErr = errors[0]; return; }
     if (values.securityPolicy === 'secure_only' && !values.tls) {
-      this.sheetErr = '请打开主机 TLS。要直连BackToPC中已授权的电脑，可选择“TLS 或BackToPC”。';
+      this.sheetErr = '请开启主机 TLS，或选择用于连接这台电脑的加密组网。';
       return;
     }
     if (values.transport === 'ultravnc_repeater' &&

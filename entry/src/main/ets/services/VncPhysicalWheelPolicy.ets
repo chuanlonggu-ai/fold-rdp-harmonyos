@@ -1,3 +1,5 @@
+import { accumulateRemoteScroll, WHEEL_UNITS_PER_NOTCH } from './RemoteScrollPolicy';
+
 /**
  * VNC physical wheel normalization for HarmonyOS PC input.
  *
@@ -18,15 +20,14 @@ export const VNC_AXIS_ACTION_END: number = 3;
 export const VNC_AXIS_ACTION_CANCEL: number = 4;
 
 export interface VncPhysicalWheelState {
-  remainder: number;
+  pendingUnits: number;
   axisUnit: number;
-  direction: number;
   lastSampleAtMs: number;
   sourceTool: number;
 }
 
 export interface VncPhysicalWheelAccumulation {
-  delta: number;
+  clicks: number;
   state: VncPhysicalWheelState;
 }
 
@@ -39,9 +40,8 @@ export interface VncPhysicalWheelRoute {
 
 export function resetVncPhysicalWheelState(): VncPhysicalWheelState {
   return {
-    remainder: 0,
+    pendingUnits: 0,
     axisUnit: 0,
-    direction: 0,
     lastSampleAtMs: 0,
     sourceTool: -1
   };
@@ -111,7 +111,7 @@ export function accumulateVncPhysicalTouchpadWheel(rawDelta: number,
   previous: VncPhysicalWheelState,
   speedMultiplier: number,
   sampledAtMs: number = 0,
-  sourceTool: number = -1): VncPhysicalWheelAccumulation {
+  sourceTool: number = -1, wheelSpeedPercent: number = 100): VncPhysicalWheelAccumulation {
   const validSampleAtMs: number = finitePositive(sampledAtMs) ? sampledAtMs : 0;
   const validPreviousAtMs: number = finitePositive(previous.lastSampleAtMs) ?
     previous.lastSampleAtMs : 0;
@@ -122,19 +122,15 @@ export function accumulateVncPhysicalTouchpadWheel(rawDelta: number,
     validSourceTool !== validPreviousSourceTool;
   const idleExpired: boolean = validSampleAtMs > 0 && validPreviousAtMs > 0 &&
     validSampleAtMs - validPreviousAtMs > VNC_PHYSICAL_TOUCHPAD_IDLE_RESET_MS;
-  const previousRemainder: number = !sourceChanged && !idleExpired &&
-    Number.isFinite(previous.remainder) ? previous.remainder : 0;
+  const pendingUnits: number = !sourceChanged && !idleExpired ? previous.pendingUnits : 0;
   const previousAxisUnit: number = !sourceChanged && !idleExpired &&
     finitePositive(previous.axisUnit) ? previous.axisUnit : 0;
-  const previousDirection: number = !sourceChanged && !idleExpired ?
-    (previous.direction > 0 ? 1 : (previous.direction < 0 ? -1 : 0)) : 0;
   if (!Number.isFinite(rawDelta) || rawDelta === 0 || !finitePositive(speedMultiplier)) {
     return {
-      delta: 0,
+      clicks: 0,
       state: {
-        remainder: previousRemainder,
+        pendingUnits,
         axisUnit: previousAxisUnit,
-        direction: previousDirection,
         lastSampleAtMs: validPreviousAtMs,
         sourceTool: validPreviousSourceTool
       }
@@ -147,23 +143,18 @@ export function accumulateVncPhysicalTouchpadWheel(rawDelta: number,
     Math.min(previousAxisUnit, magnitude) : magnitude;
   const normalizedMagnitude: number = Math.min(VNC_PHYSICAL_TOUCHPAD_MAX_NORMALIZED_SAMPLE,
     magnitude / axisUnit);
-  const cleanRemainder: number = previousDirection !== 0 && previousDirection !== direction ?
-    0 : previousRemainder;
-  const total: number = cleanRemainder + direction * normalizedMagnitude *
-    speedMultiplier / VNC_PHYSICAL_TOUCHPAD_SAMPLES_PER_TICK;
-  const whole: number = total > 0 ? Math.floor(total) : Math.ceil(total);
-  const delta: number = Math.max(-VNC_PHYSICAL_TOUCHPAD_MAX_DELTA,
-    Math.min(VNC_PHYSICAL_TOUCHPAD_MAX_DELTA, whole));
-  // Drop any whole-tick overflow beyond the per-sample cap. Retaining it as a
-  // backlog would keep scrolling after the physical gesture has slowed down.
-  const remainder: number = total - whole;
-
+  // Keep fractional notches until the wire conversion. At default speed two
+  // equal samples produce one and two clicks instead of a pause and three.
+  const notches = Math.min(VNC_PHYSICAL_TOUCHPAD_MAX_DELTA,
+    normalizedMagnitude * speedMultiplier / VNC_PHYSICAL_TOUCHPAD_SAMPLES_PER_TICK);
+  const speed = finitePositive(wheelSpeedPercent) ? wheelSpeedPercent / 100 : 1;
+  const step = accumulateRemoteScroll(direction * notches * WHEEL_UNITS_PER_NOTCH * speed,
+    'clicks', { pending: pendingUnits, lastAtMs: validPreviousAtMs }, validSampleAtMs, true);
   return {
-    delta,
+    clicks: step.amount,
     state: {
-      remainder,
+      pendingUnits: step.state.pending,
       axisUnit,
-      direction,
       lastSampleAtMs: validSampleAtMs,
       sourceTool: validSourceTool
     }

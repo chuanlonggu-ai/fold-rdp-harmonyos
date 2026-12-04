@@ -40,7 +40,7 @@ const VNC_TRANSPORTS: string[] = [
   'direct_tcp', 'ultravnc_repeater', 'websocket_gateway', 'ssh_tunnel'
 ];
 const VNC_SCALING_MODES: string[] = ['fit', 'integer', 'one_to_one', 'pan'];
-const VNC_SECURITY_POLICIES: string[] = ['secure_only', 'trusted_network', 'allow_plaintext'];
+const VNC_SECURITY_POLICIES: string[] = ['secure_only', 'system_vpn', 'trusted_network', 'allow_plaintext'];
 const VNC_REPEATER_MODES: string[] = ['mode2', 'mode12'];
 const FORBIDDEN_SECRET_KEYS: string[] = [
   'password', 'passwd', 'token', 'secret', 'privatekey', 'privateKey', 'ciphertext'

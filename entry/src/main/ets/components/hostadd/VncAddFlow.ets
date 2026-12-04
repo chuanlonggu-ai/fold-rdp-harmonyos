@@ -16,6 +16,8 @@ import {
   VncRepeaterMode,
   VncScalingMode,
   VncSecurityPolicy,
+  vncSecurityPolicyHint,
+  vncSecurityPolicyLabel,
   canonicalVncNetworkHost,
   validateVncHost
 } from '../../services/VncModelPolicy';
@@ -40,12 +42,6 @@ import {
   previousVncFlowStep
 } from '../../services/VncHostFlowPolicy';
 import { VncSheetScaffold } from '../vnc/VncSheetScaffold';
-
-/** The VNC host summary in the words of the buttons the user picked, not the stored values. */
-function vncSecurityPolicyLabel(policy: string): string {
-  if (policy === 'secure_only') { return '仅 TLS'; }
-  return 'TLS 或BackToPC';
-}
 
 function vncScalingModeLabel(mode: string): string {
   if (mode === 'integer') { return '整数'; }
@@ -409,7 +405,7 @@ export struct VncAddFlow {
       values.host = canonicalVncNetworkHost(values.host, values.port);
     }
     if (this.securityPolicy === 'secure_only' && !this.tls) {
-      this.errorText = '请打开主机 TLS。要直连BackToPC中已授权的电脑，可选择“TLS 或BackToPC”。';
+      this.errorText = '请开启主机 TLS，或选择用于连接这台电脑的加密组网。';
       return null;
     }
     return values;
@@ -482,7 +478,15 @@ export struct VncAddFlow {
     return '请在设置中启用端到端加密后再保存密码';
   }
 
+  private passwordRouteChanged(): boolean {
+    return this.initialHost !== null && this.passwordConfigured &&
+      (this.initialHost.securityPolicy !== this.securityPolicy || this.initialHost.tls !== this.tls);
+  }
+
   private securityStorageHint(): string {
+    if (this.passwordRouteChanged() && !this.passwordChanged) {
+      return '连接方式已改变。保存后会清除旧密码，如需认证请重新输入。';
+    }
     if (this.password.length === 0 && this.passwordConfigured) {
       return this.rememberPassword
         ? (this.passwordHidden()
@@ -529,7 +533,7 @@ export struct VncAddFlow {
       // White on the danger fill; on the accent fill the colour that reads on that accent.
       .fontColor(this.securityPolicy === value ? (danger ? '#FFFFFF' : appUiOnAccentText(this.accentColor)) : this.pal().text2)
       .fontSize(11).margin({ left: marginLeft })
-      .onClick((): void => { this.securityPolicy = value; this.errorText = ''; })
+      .onClick((): void => { this.securityPolicy = value; this.tls = value === 'secure_only'; this.errorText = ''; })
   }
 
   @Builder private gatewayChoices() {
@@ -603,14 +607,14 @@ export struct VncAddFlow {
   @Builder private securityStep() {
     Column() {
       this.field('VNC 密码（可选）', this.password,
-        this.passwordConfigured && this.passwordHidden() ? '已保存密码（不回显；留空保留）' :
+        this.passwordConfigured && !this.passwordRouteChanged() && this.passwordHidden() ? '已保存密码（不回显；留空保留）' :
           '留空表示连接时输入',
         (value: string): void => {
           this.password = value;
           this.passwordChanged = true;
           this.passwordFromStoredProjection = false;
         }, true)
-      if (this.passwordConfigured && this.password.length === 0 && this.passwordHidden()) {
+      if (this.passwordConfigured && !this.passwordRouteChanged() && this.password.length === 0 && this.passwordHidden()) {
         Text('已保存密码由本地隐藏策略保护。留空保存可保留现有密码；输入新密码会替换现有密码。')
           .fontSize(11).fontColor(this.pal().text3).lineHeight(17).width('100%').margin({ top: -5, bottom: 8 })
       }
@@ -626,14 +630,18 @@ export struct VncAddFlow {
       Row() {
         Text('TLS').fontSize(14).fontColor(this.pal().text).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.tls }).selectedColor(this.accentColor)
-          .onChange((value: boolean): void => { this.tls = value; })
+          .onChange((value: boolean): void => {
+            this.tls = value;
+            if (!value && this.securityPolicy === 'secure_only') { this.securityPolicy = 'system_vpn'; }
+          })
       }.width('100%').height(48)
       Text('安全策略').fontSize(12).fontColor(this.pal().text2).margin({ top: 7, bottom: 7 })
       Row() {
         this.securityButton('仅 TLS', 'secure_only')
-        this.securityButton('TLS 或BackToPC', 'trusted_network', false, 6)
+        this.securityButton('系统 VPN', 'system_vpn', false, 6)
+        this.securityButton('BackToPC', 'trusted_network', false, 6)
       }.width('100%').margin({ bottom: 10 })
-      Text('关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。')
+      Text(vncSecurityPolicyHint(this.securityPolicy))
         .fontSize(11).fontColor(this.pal().text3).lineHeight(17).width('100%')
     }.width('100%')
   }
@@ -713,7 +721,7 @@ export struct VncAddFlow {
             this.redactedValue((this.selectedGateway() as VncGatewayView).host) + ':' + this.portText)
           this.reviewRow('目标 ID', this.redactedValue(this.endpointAddress()))
         }
-        ForEach([(this.tls ? '主机 TLS' : 'BackToPC加密通道') + ' · 策略：' + vncSecurityPolicyLabel(this.securityPolicy)],
+        ForEach([(this.tls ? '主机 TLS' : vncSecurityPolicyLabel(this.securityPolicy))],
           (summary: string) => { this.reviewRow('安全', summary) }, (summary: string): string => summary)
         this.reviewRow('交互', (this.viewOnly ? '只读' : '可控制') + ' · ' +
           (this.displayOverrideEnabled ? vncScalingModeLabel(this.scalingMode) : '跟随全局显示') +

@@ -1,318 +1,169 @@
 import { window, promptAction } from '@kit.ArkUI';
 import { preferences } from '@kit.ArkData';
 import rdpnapi from 'librdpnapi.so';
-import { MonitorRect, MonitorFeed, bindMonitorWindow, unbindMonitorWindow, suggestedMonitorLayout, addMonitorCorners, monitorPoint, serializeMonitorRects, monitorRects } from '../services/VncMonitorWorkspacePolicy';
-import { VncMonitorCanvas } from './VncMonitorCanvas';
+import { MonitorRect, ScreenSettings, suggestedMonitorLayout, serializeMonitorRects, monitorRects, parseScreenSettings } from '../services/VncMonitorWorkspacePolicy';
+import { VncScreenSettings } from './VncScreenSettings';
 
 @Component
 export struct VncMonitorWorkspace {
   @Prop toolbarInset: number = 0;
-  @Prop allowWindows: boolean = true;
-  knownMac: boolean = false;
-  onScreen: (r: MonitorRect) => void = (_r: MonitorRect): void => {};
-  @State private primary: number = 0;
-  private owner?: window.Window;
-  private visible: boolean = true;
-  private onVisibility = (event: window.WindowEventType): void => {
-    if (event !== window.WindowEventType.WINDOW_SHOWN && event !== window.WindowEventType.WINDOW_HIDDEN) return;
-    this.visible = event === window.WindowEventType.WINDOW_SHOWN;
-    this.publishScreen(false);
-  };
+  @Prop @Watch('openDisplaySettings') settingsRequest: number = 0;
+
+  private openDisplaySettings(): void {
+    if (this.selected >= 0) this.edit('display');
+  }
   hostKey: string = '';
-  @State private editing: boolean = false;
-  @State private manual: MonitorRect[] = [];
-  @State private first: number[] = [];
-  @State private editHint: string = '';
-  @State private previewW: number = 0;
-  @State private previewH: number = 0;
+  knownMac: boolean = false;
   session: number = 0;
+  serverMonitor: number = -1;
   dw: number = 0;
   dh: number = 0;
   layout: string = '';
-  readOnly: boolean = true;
-  onMode: (active: boolean) => void = (_active: boolean): void => {};
+  onScreen: (r: MonitorRect | null, scale: number) => void = (): void => {};
+  onMode: (editing: boolean) => void = (): void => {};
+  beforeSwitch: () => void = (): void => {};
   @State private screens: MonitorRect[] = [];
   @State private selected: number = -1;
-  @State private children: number[] = [];
-  @State private opening: boolean = false;
+  @State private form: string = '';
+  @State private draft: MonitorRect = {x:0,y:0,w:1,h:1};
+  @State private draftIndex: number = 0;
+  @State private settings: ScreenSettings = {width:0,height:0,scale:0};
+  @State private message: string = '';
   private generation: number = 0;
-  private childrenByIndex: Map<number, window.Window> = new Map();
-  private alive: boolean = false;
-  private epoch: number = 0;
+  private owner?: window.Window;
+  private visible: boolean = true;
+  private accepted: boolean = false;
+  private live: boolean = false;
+  private onVisibility = (event: window.WindowEventType): void => {
+    if (!this.live || (event !== window.WindowEventType.WINDOW_SHOWN && event !== window.WindowEventType.WINDOW_HIDDEN)) return;
+    if (event === window.WindowEventType.WINDOW_HIDDEN) this.beforeSwitch();
+    this.visible = event === window.WindowEventType.WINDOW_SHOWN;
+    this.publish();
+  };
 
+  private screenHostKey(): string {
+    return this.serverMonitor < 0 ? this.hostKey : this.hostKey + '|monitor|' + this.serverMonitor;
+  }
+  private layoutKey(): string { return this.screenHostKey() + '|' + this.dw + 'x' + this.dh; }
+  private read(key: string): string {
+    if (!this.hostKey) return '';
+    try { return preferences.getPreferencesSync(getContext(this), {name:'VncScreenLayouts'}).getSync(key,'') as string; }
+    catch (_) { return ''; }
+  }
+  private save(key: string, value: string): void {
+    if (!this.hostKey) return;
+    try {
+      const prefs = preferences.getPreferencesSync(getContext(this), {name:'VncScreenLayouts'});
+      prefs.putSync(key,value); prefs.flushSync();
+    } catch (_) { promptAction.showToast({message:'设置已用于本次连接，保存失败'}); }
+  }
   aboutToAppear(): void {
-    this.alive = true;
+    this.live = true;
     const owner = rdpnapi.getSessionOwnerIdentity(this.session);
     if (!owner) return;
     this.generation = owner.generation;
-    this.screens = monitorRects(this.layout, this.dw, this.dh);
-    if (this.screens.length === 0 && this.hostKey !== '') {
-      try {
-        const prefs = preferences.getPreferencesSync(getContext(this), {name:'VncScreenLayouts'});
-        this.screens = monitorRects(prefs.getSync(this.savedKey(), '') as string, this.dw, this.dh);
-      } catch (_) {}
-    }
-    if (this.screens.length === 0 && this.knownMac) {
-      this.screens = monitorRects(suggestedMonitorLayout(this.dw, this.dh), this.dw, this.dh);
-    }
+    this.screens = monitorRects(this.layout,this.dw,this.dh);
+    if (!this.screens.length) this.screens = monitorRects(this.read(this.layoutKey()),this.dw,this.dh);
+    if (!this.screens.length && this.knownMac) this.screens = monitorRects(suggestedMonitorLayout(this.dw,this.dh),this.dw,this.dh);
     try {
-      const prefs = preferences.getPreferencesSync(getContext(this), {name:'VncScreenLayouts'});
-      const saved = prefs.getSync(this.savedKey()+'|primary', '') as string;
-      const index = this.screens.findIndex((r: MonitorRect): boolean => serializeMonitorRects([r]) === saved);
-      this.primary = index >= 0 ? index : 0;
       this.owner = window.findWindow(this.getUIContext().getWindowName());
-      this.visible = this.owner.isWindowShowing();
-      this.owner.on('windowEvent', this.onVisibility);
+      this.visible = this.owner.isWindowShowing(); this.owner.on('windowEvent',this.onVisibility);
     } catch (_) {}
-    this.select(this.screens.length > 1 ? this.primary : -1);
+    if (this.screens.length) {
+      const saved = this.read(this.layoutKey()+'|primary');
+      const index = this.screens.findIndex((r:MonitorRect):boolean => serializeMonitorRects([r])===saved);
+      const previous = Number(this.read(this.screenHostKey() + '|last-screen'));
+      const fallback = Number.isInteger(previous) && previous >= 0 && previous < this.screens.length ? previous : 0;
+      this.select(index >= 0 ? index : fallback, false);
+    } else { this.publish(); }
   }
-
   aboutToDisappear(): void {
-    this.alive = false;
-    if (this.owner) { try { this.owner.off('windowEvent', this.onVisibility); } catch (_) {} }
-    this.closeChildren();
-    this.onMode(false);
+    this.live=false;
+    if (this.owner) { try { this.owner.off('windowEvent',this.onVisibility); } catch (_) {} }
   }
-
-  private savedKey(): string {
-    return this.hostKey + '|' + this.dw + 'x' + this.dh;
-  }
-
-  private acceptLayout(rects: MonitorRect[]): void {
-    if (!this.alive || rects.length < 2) return;
-    if (this.hostKey !== '') {
-      try {
-        const prefs = preferences.getPreferencesSync(getContext(this), {name:'VncScreenLayouts'});
-        prefs.putSync(this.savedKey(), serializeMonitorRects(rects));
-        prefs.flushSync();
-      } catch (_) { promptAction.showToast({message:'布局已用于本次连接'}); }
+  private settingsKey(): string { return this.screenHostKey() + '|screen-display|' + this.selected; }
+  private select(index: number, persist: boolean): void {
+    this.beforeSwitch();
+    this.selected=index;
+    const fields=this.read(this.settingsKey()).split(',');
+    const stored=fields.length === 3 ? parseScreenSettings(fields[0],fields[1],fields[2]) : null;
+    this.settings=stored ?? {width:0,height:0,scale:-1};
+    if (persist) {
+      this.save(this.layoutKey() + '|primary', serializeMonitorRects([this.screens[index]]));
+      this.save(this.screenHostKey() + '|last-screen', index.toString());
     }
-    this.closeChildren();
-    this.screens = rects;
-    this.editing = false;
-    this.primary = 0;
-    this.select(0);
+    this.publish();
   }
-
-  private startEditor(): void {
-    this.closeChildren();
-    this.select(-1);
-    this.first = [];
-    this.manual = [];
-    this.editHint = '';
-    this.editing = true;
-    this.onMode(true);
+  private publish(): void {
+    const r: MonitorRect = this.selected >= 0 ? this.screens[this.selected] : {x:0,y:0,w:1,h:1};
+    const show = this.visible && this.selected >= 0;
+    const ok = rdpnapi.setVncScreen(this.session,this.generation,this.dw,this.dh,r.x,r.y,r.w,r.h,
+      this.settings.width,this.settings.height,show ? 1 : (this.visible ? 2 : 0));
+    this.accepted = ok && show;
+    this.onScreen(this.accepted ? r : null, this.settings.scale);
+    this.onMode(this.form !== '' || !this.accepted);
+    this.message = ok ? '' : '屏幕尺寸已变化，请重新选择';
   }
-
-  private async calibrate(): Promise<void> {
-    const proposal = monitorRects(suggestedMonitorLayout(this.dw, this.dh), this.dw, this.dh);
-    if (proposal.length === 0) { this.startEditor(); return; }
-    const sizes = proposal.map((r: MonitorRect): string => r.w + ' × ' + r.h).join('、');
-    try {
-      const result = await this.getUIContext().getPromptAction().showDialog({
-        title:'确认三屏排列', message:'从左到右为 ' + sizes + '，右屏顶边下移 110 像素。确认后打开第一屏。',
-        buttons:[{text:'取消', color:'#496078'}, {text:'手动框选', color:'#1265bf'}, {text:'使用此布局', color:'#1265bf'}]
-      });
-      if (!this.alive) return;
-      if (result.index === 2) this.acceptLayout(proposal);
-      if (result.index === 1) this.startEditor();
-    } catch (_) {}
+  private useLayout(rects: MonitorRect[]): void {
+    this.screens=rects;
+    this.save(this.layoutKey(),serializeMonitorRects(rects));
+    this.select(0,true);
   }
-
-  private previewFeed(): MonitorFeed {
-    return {session:this.session, generation:this.generation, dw:this.dw, dh:this.dh, layout:this.layout,
-      index:-1, rect:{x:0,y:0,w:this.dw,h:this.dh}, readOnly:true};
-  }
-
-  private markCorner(x: number, y: number): void {
-    const pt = monitorPoint({x:0,y:0,w:this.dw,h:this.dh}, this.previewW, this.previewH, x, y, false);
-    if (pt.length !== 2 || this.manual.length >= 8) return;
-    this.editHint = '';
-    if (this.first.length === 0) { this.first = pt; return; }
-    const next = addMonitorCorners(this.manual, this.first, pt);
-    if (next === this.manual) { this.editHint = '区域过小或重叠，请重选两个对角'; }
-    this.first = [];
-    this.manual = next;
-  }
-
-  private previewScale(): number {
-    return Math.min(this.previewW/this.dw, this.previewH/this.dh);
-  }
-
-  @Builder private layoutEditor() {
-    Column({space:5}) {
-      Text(this.editHint || ('依次点选屏幕 ' + (this.manual.length+1) + ' 的' +
-        (this.first.length === 0 ? '第一个角' : '对角'))).fontColor(Color.White)
-      Row({space:6}) {
-        Button('取消').onClick((): void => { this.editing = false; this.select(this.screens.length >= 2 ? this.primary : -1); })
-        Button('撤回').enabled(this.first.length > 0 || this.manual.length > 0)
-          .onClick((): void => { if (this.first.length > 0) this.first = []; else this.manual = this.manual.slice(0,-1); })
-        Button('使用布局').enabled(this.manual.length >= 2 && this.first.length === 0)
-          .onClick((): void => { this.acceptLayout(this.manual); })
-      }
-      Stack({alignContent:Alignment.TopStart}) {
-        VncMonitorCanvas({feed:this.previewFeed()})
-        ForEach(this.manual, (r: MonitorRect, i: number) => {
-          Text('屏幕 ' + (i+1)).fontColor(Color.White).backgroundColor('#442081BC')
-            .border({width:2,color:'#56caff'}).width(r.w*this.previewScale()).height(r.h*this.previewScale())
-            .position({x:(this.previewW-this.dw*this.previewScale())/2+r.x*this.previewScale(),
-              y:(this.previewH-this.dh*this.previewScale())/2+r.y*this.previewScale()})
-        }, (r: MonitorRect): string => [r.x,r.y,r.w,r.h].join(','))
-        if (this.first.length === 2) {
-          Circle().width(10).height(10).fill('#52caff')
-            .position({x:(this.previewW-this.dw*this.previewScale())/2+this.first[0]*this.previewScale()-5,
-              y:(this.previewH-this.dh*this.previewScale())/2+this.first[1]*this.previewScale()-5})
-        }
-        Column().width('100%').height('100%').backgroundColor(Color.Transparent).hitTestBehavior(HitTestMode.Block)
-          .onClick((e:ClickEvent): void => { this.markCorner(e.x,e.y); })
-      }.width('100%').layoutWeight(1).onAreaChange((_old:Area, a:Area): void => {
-        this.previewW = Number(a.width); this.previewH = Number(a.height);
-      })
-    }.width('100%').height('100%').backgroundColor('#172432').padding(5)
-  }
-
-  private select(index: number): void {
-    const child = this.childrenByIndex.get(index);
-    if (child) { child.raiseToAppTop().catch((): void => {}); return; }
-    if (this.children.length > 0 && this.selected >= 0 && index !== this.selected) {
-      if (this.opening) return;
-      this.opening = true;
-      this.openOne(index, this.epoch).catch((): void => promptAction.showToast({message:'窗口创建失败，可点全部分窗重试'}))
-        .finally((): void => { this.opening = false; });
-      return;
+  private edit(kind: string): void {
+    this.beforeSwitch();
+    this.draftIndex=kind === 'add' ? this.screens.length : Math.max(0,this.selected);
+    if (this.draftIndex < this.screens.length) this.draft=this.screens[this.draftIndex];
+    else {
+      const x = this.screens.length ? Math.min(this.dw-1,this.screens[this.screens.length-1].x+this.screens[this.screens.length-1].w) : 0;
+      this.draft={x:x,y:0,w:Math.min(1920,this.dw-x),h:Math.min(1080,this.dh)};
     }
-    this.selected = index;
-    this.onMode(this.editing);
-    this.publishScreen(true);
+    this.form=kind; this.onMode(true);
   }
-
-  private publishScreen(notify: boolean): void {
-    if (!this.alive) return;
-    const r: MonitorRect = this.selected >= 0 ? this.screens[this.selected] : {x:0,y:0,w:this.dw,h:this.dh};
-    if (rdpnapi.vncMonitorView(this.session, this.generation, this.visible ? 4 : 5,
-      this.dw, this.dh, r.x, r.y, r.w, r.h) && notify) this.onScreen(r);
-  }
-
-  private preferSelected(): void {
-    if (this.selected < 0 || this.hostKey === '') return;
-    try {
-      const prefs = preferences.getPreferencesSync(getContext(this), {name:'VncScreenLayouts'});
-      prefs.putSync(this.savedKey()+'|primary', serializeMonitorRects([this.screens[this.selected]]));
-      prefs.flushSync();
-      this.primary = this.selected;
-    } catch (_) { promptAction.showToast({message:'主屏设置未保存，请重试'}); }
-  }
-
-  private feed(index: number): MonitorFeed {
-    return {session:this.session, generation:this.generation, dw:this.dw, dh:this.dh,
-      index:index, rect:this.screens[index], readOnly:this.readOnly, layout:this.layout};
-  }
-
-  private closeChildren(): void {
-    ++this.epoch;
-    this.childrenByIndex.forEach((w: window.Window): void => { w.destroyWindow().catch((): void => {}); });
-    this.childrenByIndex.clear();
-    this.children = [];
-  }
-
-  private async openOne(index: number, epoch: number): Promise<void> {
-    if (this.childrenByIndex.has(index) || !this.alive || epoch !== this.epoch) return;
-    const parent = window.findWindow(this.getUIContext().getWindowName());
-    const name = 'VncScreen-'+this.session.toString()+'-'+this.generation.toString()+'-'+index.toString();
-    const title = '屏幕 '+(index+1).toString()+' · 折屏远程桌面';
-    const child = await parent.createSubWindowWithOptions(
-      name, {title:'屏幕 '+(index+1).toString()+' · 折屏远程桌面',
-        decorEnabled:true, isModal:false});
-    try {
-      if (!this.alive || epoch !== this.epoch) { unbindMonitorWindow(name); await child.destroyWindow(); return; }
-      const props = parent.getWindowProperties();
-      if (props.isPrivacyMode) await child.setWindowPrivacyMode(true);
-      const size = props.windowRect;
-      await child.resize(Math.max(320, Math.round(size.width*0.72)), Math.max(240, Math.round(size.height*0.72)));
-      await child.moveWindowTo(Math.max(0, size.left+24*(index+1)), Math.max(0,size.top+24*(index+1)));
-      const storage = new LocalStorage();
-      storage.setOrCreate('monitorFeed', this.feed(index));
-      bindMonitorWindow(name, this.feed(index));
-      await child.loadContent('pages/VncMonitorWindow', storage);
-      await child.setWindowTitle(title);
-
-      if (!this.alive || epoch !== this.epoch) { unbindMonitorWindow(name); await child.destroyWindow(); return; }
-      child.on('windowEvent', (event: window.WindowEventType): void => {
-        if (event === window.WindowEventType.WINDOW_DESTROYED) unbindMonitorWindow(name);
-        if (event === window.WindowEventType.WINDOW_DESTROYED && this.childrenByIndex.get(index) === child) {
-          this.childrenByIndex.delete(index);
-          this.children = Array.from(this.childrenByIndex.keys());
-        }
-      });
-      this.childrenByIndex.set(index, child);
-      await child.showWindow();
-      this.children = Array.from(this.childrenByIndex.keys());
-    } catch (err) {
-      unbindMonitorWindow(name);
-      if (this.childrenByIndex.get(index) === child) this.childrenByIndex.delete(index);
-      this.children = Array.from(this.childrenByIndex.keys());
-      await child.destroyWindow().catch((): void => {});
-      throw err as Error;
+  private apply(r: MonitorRect, settings: ScreenSettings): string {
+    if (this.form === 'display') {
+      this.settings=settings;
+      this.save(this.settingsKey(),[settings.width || '',settings.height || '',settings.scale || ''].join(','));
+      this.publish(); return '';
     }
+    const next=this.screens.slice();
+    next[this.draftIndex]=r;
+    const raw=serializeMonitorRects(next);
+    if (!monitorRects(raw,this.dw,this.dh).length) return '区域超出桌面或与另一块屏幕重叠';
+    if (r.w===this.dw && r.h===this.dh && suggestedMonitorLayout(this.dw,this.dh)!=='') return '请填写一块物理屏幕的范围';
+    this.screens=next; this.save(this.layoutKey(),raw); this.select(this.draftIndex,true); return '';
   }
-
-  private async split(): Promise<void> {
-    if (!this.allowWindows || this.opening) return;
-    this.opening = true;
-    const epoch = this.epoch;
-    if (this.selected < 0) this.select(this.primary);
-    try {
-      for (let i = 0; i < this.screens.length; ++i) {
-        if (i !== this.selected) await this.openOne(i, epoch);
-      }
-    } catch (_) {
-      if (this.alive) promptAction.showToast({message:'部分窗口未打开，可点全部分窗重试'});
-    } finally { this.opening = false; }
-  }
+  private closeForm(): void { this.form=''; this.onMode(!this.accepted); }
 
   build() {
-    Column() {
-      if (this.editing) {
-        this.layoutEditor()
-      } else if (this.screens.length === 0) {
-        if (this.allowWindows || this.dw > 4096) {
-          Button(suggestedMonitorLayout(this.dw,this.dh) === '' ? '选屏与布局' : '确认三屏布局').fontSize(13).onClick((): void => { void this.calibrate(); })
-        }
+    Column({space:4}) {
+      if (this.form !== '') {
+        VncScreenSettings({rect:this.draft, initial:this.settings, index:this.draftIndex, bounds:this.form!=='display',
+          onClose:():void => this.closeForm(), onApply:(r:MonitorRect,v:ScreenSettings):string => this.apply(r,v)})
       } else {
         Scroll() {
           Row({space:4}) {
-            ForEach(this.screens, (r: MonitorRect, i: number) => {
-              Button() {
-                Row({space:4}) {
-                  SymbolGlyph($r('sys.symbol.display')).fontSize(16).fontColor([Color.White])
-                  Text((i+1).toString()).fontColor(Color.White).fontSize(14)
-                  if (i === this.selected) {
-                    Text((i === this.primary ? '主屏 · ' : '') + r.w + ' × ' + r.h)
-                      .fontColor(Color.White).fontSize(12)
-                  }
-                }
-              }.height(36).padding({left:10,right:10}).backgroundColor(i === this.selected ? '#1664b8' : '#34475c')
-              .accessibilityText('屏幕 '+(i+1).toString()+(i === this.primary ? '，主屏' : ''))
-              .enabled(!this.opening).onClick((): void => { this.select(i); })
-            }, (r: MonitorRect,i: number): string => i.toString()+':'+r.x.toString())
-            if (this.allowWindows) {
-              Button('全部分窗').fontSize(13).height(36).enabled(!this.opening && this.children.length < this.screens.length-1)
-              .onClick((): void => { void this.split(); })
+            ForEach(this.screens,(r:MonitorRect,i:number) => {
+              Button('屏幕 '+(i+1)).height(36).fontSize(14).backgroundColor(i===this.selected ? '#1968ae' : '#35495e')
+                .onClick(():void => this.select(i,true))
+            },(r:MonitorRect):string => serializeMonitorRects([r]))
+            if (this.selected >= 0) {
+              Button('显示设置').height(36).onClick(():void => this.edit('display'))
+            } else if (suggestedMonitorLayout(this.dw,this.dh)!=='') {
+              Button('使用三屏布局，打开屏幕 1').onClick(():void =>
+                this.useLayout(monitorRects(suggestedMonitorLayout(this.dw,this.dh),this.dw,this.dh)))
+            } else {
+              Button('确认主机只有一块屏').onClick(():void => this.useLayout([{x:0,y:0,w:this.dw,h:this.dh}]))
             }
-            if (this.children.length > 0) {
-              Button('收回').fontSize(13).height(36).onClick((): void => { this.closeChildren(); })
+            if (!monitorRects(this.layout,this.dw,this.dh).length) {
+              if (this.selected>=0) { Button('修改屏幕边界').height(36).onClick(():void => this.edit('bounds')) }
+              if (this.screens.length<8) { Button('添加屏幕').height(36).onClick(():void => this.edit('add')) }
             }
-            if (this.selected >= 0 && this.selected !== this.primary) {
-              Button('设为主屏').fontSize(13).height(36).onClick((): void => this.preferSelected())
-            }
-            if (monitorRects(this.layout,this.dw,this.dh).length === 0) {
-              Button('校准').fontSize(13).height(36).onClick((): void => this.startEditor())
-            }
-          }.padding(4).backgroundColor('#202e40').borderRadius(8)
-        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).constraintSize({maxWidth:this.allowWindows ? '100%' : '82%'})
+          }.padding(4)
+        }.constraintSize({maxHeight:48}).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
+        if (this.selected<0) { Text('主机桌面 '+this.dw+' × '+this.dh+'。请选择屏幕或填写单屏边界。').fontSize(14).fontColor(Color.White) }
+        if (this.message) { Text(this.message).fontColor('#ffd7a8') }
       }
-    }.width(this.editing ? '100%' : 'auto').height(this.editing ? '100%' : 'auto')
-      .constraintSize({maxWidth:'100%'}).padding({top:this.editing ? this.toolbarInset : 0})
-      .position({x:0, y:this.editing ? 0 : this.toolbarInset})
+    }.width(this.form ? '100%' : 'auto').constraintSize({maxWidth:'100%',maxHeight:'85%'})
+      .backgroundColor('#202e40').borderRadius(8).position({x:0,y:this.toolbarInset})
   }
 }

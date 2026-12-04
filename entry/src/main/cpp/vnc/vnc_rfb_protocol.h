@@ -187,6 +187,12 @@ public:
                       size_t maxOutputBytes, std::vector<uint8_t>& output,
                       std::string& error);
 
+    // Reuse initialized storage across rectangles with different decoded lengths.
+    // Only [0, decodedSize) is valid on success. On failure decodedSize is zero.
+    bool inflateInto(const uint8_t* compressed, size_t compressedSize,
+                     size_t maxOutputBytes, std::vector<uint8_t>& storage,
+                     size_t& decodedSize, std::string& error);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

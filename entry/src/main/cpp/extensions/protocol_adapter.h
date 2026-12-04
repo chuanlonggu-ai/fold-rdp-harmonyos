@@ -250,7 +250,15 @@ struct ConnectionConfig {
 };
 
 /** 视频帧数据 — 从协议后端传递到渲染管线 */
+class RawFrameDamage;
+
 struct VideoFrame {
+    // Borrowed only during the synchronous raw VNC callback.
+    const RawFrameDamage* rawDamage = nullptr;
+    uint64_t vncConnectionSerial = 0;
+    bool vncMonitorFence = false;
+    int64_t vncUpdateUs = 0; // FBU header through ready pixels, before presentation.
+    int64_t vncZrleDecodeUs = 0; // Subset spent inflating and decoding ZRLE rectangles.
     const uint8_t* data;        // 编码后的帧数据
     size_t         size;        // 数据大小 (bytes)
     int            width;       // 帧宽度
