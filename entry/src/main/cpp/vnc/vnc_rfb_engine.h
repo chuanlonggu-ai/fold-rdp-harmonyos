@@ -196,13 +196,14 @@ private:
     mutable std::mutex framebufferRequestMutex_;
     VncMonitorRegion requestRegion_; // guarded by framebufferRequestMutex_
     bool needsFullRegion_ = true;
-    // A button can add one bounded area after an ordinary capture. Consecutive
-    // button edges must allow a selected-screen capture between such requests.
+    // At most one extra incremental for the whole selected screen after a
+    // button edge. An ordinary capture must intervene before another one.
     bool lastCaptureWasPointer_ = false; // guarded by framebufferRequestMutex_
     uint64_t lastPointerRequestMs_ = 0;
     int recentCaptureCostMs_ = 0; // protected by framebufferRequestMutex_
     uint64_t lastRegularCaptureMs_ = 0;
     std::atomic<uint64_t> lastPointerMotionMs_ {0};
+    std::atomic<uint64_t> firstHoverAfterIdleMs_ {0};
     std::atomic<uint64_t> slowCaptureUntilMs_ {0};
     // Full refreshes can supersede an unanswered incremental request. A
     // server may reply separately or coalesce both into a single update.
@@ -238,6 +239,8 @@ private:
     int effectiveEncoding_ = VncRfbProtocol::kRawEncoding;
     std::atomic<uint64_t> lastFramebufferRequestAtMs_ {0};
     std::atomic<uint64_t> lastVisualInputMs_ {0};
+    bool presentedCompleteUpdate_ = false; // receive thread only, reset on resize
+    unsigned largeTransfers_ = 0; // receive thread only
     std::atomic<uint64_t> updateHeaderMs_ {0};
     std::atomic<uint64_t> lastCompleteUpdateMs_ {0};
     std::atomic<int> monitorCount_ {0};

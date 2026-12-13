@@ -7,6 +7,7 @@
  * engine never calls the shared video decoder.
  */
 #include "vnc_rfb_engine.h"
+#include "render/visible_worker_qos.h"
 #include <arpa/inet.h>
 #include "vnc_des.h"
 #include "render/raw_frame_damage.h"
@@ -240,6 +241,9 @@ int VncRfbEngine::start() {
     stopRequested_.store(false, std::memory_order_release);
     lastFramebufferRequestAtMs_.store(0, std::memory_order_release);
     lastPointerMotionMs_.store(0);
+    firstHoverAfterIdleMs_.store(0);
+    largeTransfers_ = 0;
+    presentedCompleteUpdate_ = false;
     slowCaptureUntilMs_.store(0);
     lastVisualInputMs_.store(0);
     updateHeaderMs_.store(0);
@@ -806,6 +810,13 @@ uint64_t VncRfbEngine::captureDeadlineMs() const {
         // budget. Limit the tradeoff to the active interaction window.
         const auto interval = std::clamp(2 * recentCaptureCostMs_, 65, 140);
         due = std::max(due, lastRegularCaptureMs_ + static_cast<uint64_t>(interval));
+        // A background capture due just after the first movement can beat a
+        // following DOWN onto the socket and occupy the slow link. Start
+        // this single service interval at the first hover after idle. Later
+        // moves cannot prolong it, and a button edge releases it immediately.
+        const auto approach = firstHoverAfterIdleMs_.load(std::memory_order_relaxed);
+        if (approach > lastVisualInputMs_.load(std::memory_order_relaxed))
+            due = std::max(due, approach + static_cast<uint64_t>(interval));
     }
     return due;
 }
@@ -914,6 +925,7 @@ void VncRfbEngine::runCaptureClock() {
 }
 
 bool VncRfbEngine::receiveWithCaptureClock(std::string& error) {
+    VisibleWorkerQosScope qos;
     {
         std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
         clockRunning_ = true;
@@ -1137,8 +1149,13 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
     const auto receivedAt = nowMs();
     const auto lastInput = std::max(lastVisualInputMs_.load(std::memory_order_relaxed),
                                     lastPointerMotionMs_.load(std::memory_order_relaxed));
-    const bool prefetch = transport_.hasCaptureRelay() || receivedAt >= slowCaptureUntilMs_.load(std::memory_order_relaxed) ||
-        lastInput == 0 || (receivedAt >= lastInput && receivedAt - lastInput > 2400);
+    const bool prefetch = transport_.hasCaptureRelay() || (largeTransfers_ < 3 &&
+        (receivedAt >= slowCaptureUntilMs_.load(std::memory_order_relaxed) || lastInput == 0 ||
+         (receivedAt >= lastInput && receivedAt - lastInput > 2400)));
+    const auto pressedAt = lastVisualInputMs_.load(std::memory_order_relaxed);
+    bool compactDue = presentedCompleteUpdate_ && pressedAt && receivedAt >= pressedAt &&
+        receivedAt - pressedAt <= 250 && !transport_.hasCaptureRelay() && monitorCount() == 0 &&
+        !copyRepairRequests_ && (!config_.vncMonitorRegions || copyRegion_.complete());
     bool dirty = false;
     bool fullFrame = false;
     bool hasPixelFrame = false;
@@ -1290,6 +1307,25 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
                 return rejectUpdate(3, encoding);
             }
         }
+        // A pressed button can change a compact menu or a status field while
+        // unrelated rectangles are still in transit. Publish a complete
+        // decoded rectangle only on an established screen. The final frame
+        // still applies the entire update, including overlaps and copy moves.
+        if (compactDue && index > 0 && index + 1 < count && updatePixelBytes_ >= 32 * 1024 &&
+            !geometryReported && !missingSource && !fullFrame && !monitorSwitchInputBlocked() &&
+            (encoding == VncRfbProtocol::kRawEncoding || encoding == VncRfbProtocol::kZrleEncoding) &&
+            static_cast<int64_t>(width) * height <= 64 * 1024 && nowMs() - receivedAt >= 24) {
+            bool stable = true;
+            if (config_.vncMonitorRegions) {
+                std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+                stable = !needsFullRegion_ && copyRegion_.matchesRevision(regionRevision_) &&
+                    copyRegion_.complete() && requestRegion_.valid();
+            }
+            if (stable) {
+                compactDue = false;
+                emitFrame(x, y, width, height);
+            }
+        }
         ++processed;
     }
     if (config_.vncMonitorRegions && !geometryReported) {
@@ -1329,14 +1365,23 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
             return true;
         }
     }
+    if (!transport_.hasCaptureRelay()) {
+        // Consecutive long payloads mean the link is spending a significant
+        // fraction of each update carrying old pixels. Do not put another
+        // full capture in front of a button simply because the pointer was idle.
+        const auto finished = nowMs();
+        const auto transfer = finished - receivedAt;
+        const bool costly = updatePixelBytes_ >= 32768 && transfer >= 16 &&
+            !geometryReported && !monitorSwitchInputBlocked();
+        largeTransfers_ = costly ? std::min(3U, largeTransfers_ + 1) : 0;
+    }
     // Raw, CopyRect and LastRect groups can also overlap the next network
     // round trip with presentation. Geometry notifications must reach the UI
     // first so it can select the proper screen before the next request.
     if (hasPixelFrame && !geometryReported && !requestPipelined &&
         !sendFramebufferUpdateRequest(true, error, &requestPipelined)) return false;
-    // RFC 6143 groups all rectangles belonging to one server update.  Decode
-    // the complete group first and present once so a multi-rectangle Mac
-    // refresh does not force one EGL swap per rectangle.
+    // Commit the complete group, including every change in a prefix that
+    // may already have been shown during a slow interactive update.
     if (dirty) {
         if (frameEncoding >= 0) {
             effectiveEncoding_ = frameEncoding;
@@ -1346,6 +1391,7 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
         } else if (dirtyRight > dirtyLeft && dirtyBottom > dirtyTop) {
             emitFrame(dirtyLeft, dirtyTop, dirtyRight - dirtyLeft, dirtyBottom - dirtyTop, &damage);
         }
+        if (hasPixelFrame && !geometryReported) presentedCompleteUpdate_ = true;
     }
     // UltraVNC does not send a separate acknowledgement for SetMonitor. The
     // client sends a baseline full update request before SetMonitor and a
@@ -1488,8 +1534,13 @@ bool VncRfbEngine::receiveZrleRectangle(int x, int y, int width, int height,
         error = "VNC ZRLE compressed length exceeds the rectangle-safe limit";
         return false;
     }
+    // Ordinary RFB can spend several display intervals receiving one
+    // rectangle. Inflate a TLS-record-sized piece while later bytes arrive.
+    // Keep the rectangle's flush marker together, even at a block boundary.
+    constexpr size_t blockBytes = 16 * 1024;
+    const size_t capacity = transport_.hasCaptureRelay() ? compressedLength : blockBytes + 3;
     try {
-        zrleCompressedBuffer_.resize(compressedLength);
+        zrleCompressedBuffer_.resize(std::min<size_t>(compressedLength, capacity));
     } catch (const std::bad_alloc&) {
         error = "VNC ZRLE compressed allocation failed";
         return false;
@@ -1498,24 +1549,22 @@ bool VncRfbEngine::receiveZrleRectangle(int x, int y, int width, int height,
     // The caller grants at most one incremental request per update group.
     if (pipelineNextRequest && !sendFramebufferUpdateRequest(true, error, &requestPipelined))
         return false;
-    if (!readBytes(zrleCompressedBuffer_.data(), zrleCompressedBuffer_.size(),
-                   ioTimeoutMs_, error)) {
-        return false;
-    }
-#if VNC_DIAGNOSTICS_ENABLED
-    const uint64_t zrleReadMs = nowMs();
-#endif
-    updatePixelBytes_ += compressedLength;
-    const auto decodeStart = std::chrono::steady_clock::now();
+    using Clock = std::chrono::steady_clock;
     size_t decodedSize = 0;
-    if (!zrleInflater_.inflateInto(zrleCompressedBuffer_.data(),
-                                    zrleCompressedBuffer_.size(),
-                                    maxDecodedBytes, zrleDecodedBuffer_, decodedSize, error)) {
-        return false;
+    auto inflateTime = Clock::duration::zero();
+    size_t remaining = compressedLength;
+    while (remaining) {
+        const bool last = remaining <= zrleCompressedBuffer_.size();
+        const size_t count = last ? remaining : blockBytes;
+        if (!readBytes(zrleCompressedBuffer_.data(), count, ioTimeoutMs_, error)) return false;
+        const auto start = Clock::now();
+        if (!zrleInflater_.appendRectanglePart(zrleCompressedBuffer_.data(), count, maxDecodedBytes,
+                                               zrleDecodedBuffer_, decodedSize, last, error)) return false;
+        inflateTime += Clock::now() - start;
+        remaining -= count;
     }
-#if VNC_DIAGNOSTICS_ENABLED
-    const uint64_t zrleInflateMs = nowMs();
-#endif
+    updatePixelBytes_ += compressedLength;
+    const auto tilesStart = Clock::now();
     const size_t destinationOffset =
         (static_cast<size_t>(y) * static_cast<size_t>(framebufferWidth_) +
          static_cast<size_t>(x)) * 4U;
@@ -1527,19 +1576,19 @@ bool VncRfbEngine::receiveZrleRectangle(int x, int y, int width, int height,
             static_cast<size_t>(framebufferWidth_) * 4U, error)) {
         return false;
     }
-    updateZrleDecodeUs_ += std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now() - decodeStart).count();
-#if VNC_DIAGNOSTICS_ENABLED
-    const uint64_t zrleDecodeTilesMs = nowMs();
-#endif
+    const auto tileTime = Clock::now() - tilesStart;
+    updateZrleDecodeUs_ += std::chrono::duration_cast<std::chrono::microseconds>(inflateTime + tileTime).count();
 #if VNC_DIAGNOSTICS_ENABLED
     if (width * height > 100000 && (diagFramebufferUpdates_ <= 8 || diagFramebufferUpdates_ % 60 == 0)) {
+        const auto totalMs = nowMs() - zrleStartMs;
+        const auto inflateMs = std::chrono::duration_cast<std::chrono::milliseconds>(inflateTime).count();
+        const auto tileMs = std::chrono::duration_cast<std::chrono::milliseconds>(tileTime).count();
         VNC_DIAG_INFO(
                     "[VNC-DIAG] ZRLE timing rect=%{public}dx%{public}d compressed=%{public}u readMs=%{public}llu inflateMs=%{public}llu directTilesMs=%{public}llu pipelined=%{public}d totalMs=%{public}llu",
                     width, height, compressedLength,
-                    static_cast<unsigned long long>(zrleReadMs - zrleStartMs),
-                    static_cast<unsigned long long>(zrleInflateMs - zrleReadMs),
-                    static_cast<unsigned long long>(zrleDecodeTilesMs - zrleInflateMs),
+                    static_cast<unsigned long long>(totalMs - std::min<uint64_t>(totalMs, inflateMs + tileMs)),
+                    static_cast<unsigned long long>(inflateMs),
+                    static_cast<unsigned long long>(tileMs),
                     requestPipelined ? 1 : 0,
                     static_cast<unsigned long long>(nowMs() - zrleStartMs));
     }
@@ -1759,6 +1808,7 @@ bool VncRfbEngine::validRectangle(int x, int y, int width, int height) const {
 }
 
 bool VncRfbEngine::resizeFramebuffer(int width, int height, std::string& error) {
+    presentedCompleteUpdate_ = false;
     size_t bytes = 0;
     if (!VncDesktop::accepts(width, height) ||
         !checkedPixelBytes(width, height, 4, bytes)) {
@@ -1861,15 +1911,10 @@ void VncRfbEngine::sendMouse(int x, int y, MouseButton button, bool pressed) {
             !lastCaptureWasPointer_ && now - lastPointerRequestMs_ >= 150 &&
             !monitorSwitchInputBlocked() && r.valid() && x >= r.x && x < r.x + r.w &&
             y >= r.y && y < r.y + r.h && (r.w > 384 || r.h > 128)) {
-            const int w = std::min(r.w, 384), h = std::min(r.h, 128);
-            const int left = std::clamp(x - w / 2, r.x, r.x + r.w - w);
-            const int top = std::clamp(y - h / 2, r.y, r.y + r.h - h);
-            // The local capture relay reads input independently of the encoder.
-            // Request damage across the selected monitor after the button so
-            // menus and windows away from the pointer are eligible immediately.
-            auto interaction = relay
-                ? VncRfbProtocol::buildFramebufferUpdateRequest(true, r.w, r.h, r.x, r.y)
-                : VncRfbProtocol::buildFramebufferUpdateRequest(false, w, h, left, top);
+            // An input can change a menu, a different window, or another part of
+            // the selected screen. Ask for incremental damage across that screen
+            // in the same write as the button edge.
+            auto interaction = VncRfbProtocol::buildFramebufferUpdateRequest(true, r.w, r.h, r.x, r.y);
             interaction.insert(interaction.begin(), packet, packet + sizeof(packet));
             if (!writeBytes(interaction.data(), interaction.size(), error)) {
                 transport_.interrupt(); // A prefix of either RFB message may have been sent.
@@ -1891,7 +1936,13 @@ void VncRfbEngine::sendMouse(int x, int y, MouseButton button, bool pressed) {
     } else if (pressed || buttonMask_) {
         lastVisualInputMs_.store(nowMs());
     } else if (static_cast<int>(button) < 0) {
-        lastPointerMotionMs_.store(nowMs(), std::memory_order_relaxed);
+        const auto moved = nowMs();
+        const auto previous = lastPointerMotionMs_.exchange(moved, std::memory_order_relaxed);
+        const auto active = std::max(previous, lastVisualInputMs_.load(std::memory_order_relaxed));
+        if (!relay && moved >= active && moved - active >= 300) {
+            firstHoverAfterIdleMs_.store(moved, std::memory_order_relaxed);
+            requestWake_.notify_all();
+        }
     }
 }
 

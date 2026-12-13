@@ -17,6 +17,91 @@ int main(int argc, char** argv) {
     const std::string testRoute(argv[2]);
     const bool systemVpn = testRoute != "broker";
     const auto bridgePort = static_cast<uint16_t>(std::stoi(argv[1]));
+    if (testRoute == "hover-then-down") {
+        setVpnFixture("connected");
+        ConnectionConfig cfg;
+        cfg.host = "mac.fixture.invalid";
+        cfg.port = bridgePort;
+        cfg.password = "fixture";
+        cfg.vncSecurityPolicy = "system_vpn";
+        cfg.vncFrameRateLimit = 30;
+        VncRfbEngine engine(cfg, [](const VideoFrame&) {}, [](ConnectionState, const std::string&) {}, {});
+        if (engine.start() != 0) return 22;
+        int x = 40;
+        char action;
+        while (std::cin >> action) {
+            if (action == 'm') engine.sendMouse(++x, 10, static_cast<MouseButton>(-1), false);
+            if (action == 'd') engine.sendMouse(x, 10, MouseButton::LEFT, true);
+            if (action == 'u') engine.sendMouse(x, 10, MouseButton::LEFT, false);
+            if (action == 'q') break;
+        }
+        engine.stop();
+        return 0;
+    }
+    if (testRoute == "compact-progress") {
+        setVpnFixture("connected");
+        ConnectionConfig cfg;
+        cfg.host = "mac.fixture.invalid";
+        cfg.port = bridgePort;
+        cfg.password = "fixture";
+        cfg.vncSecurityPolicy = "system_vpn";
+        cfg.vncColorDepth = "32";
+        std::atomic<bool> initialized{false}, complete{false};
+        VncRfbEngine engine(cfg, [&](const VideoFrame& f) {
+            if (!f.data || f.width != 512 || f.height != 256) return;
+            initialized = true;
+            for (int y = 144; y < 152; ++y) for (int x = 448; x < 456; ++x) {
+                const uint8_t* pixel = f.data + y * f.stride + x * 4;
+                if (pixel[0] || pixel[1] != 255 || pixel[2]) return;
+            }
+            if (f.dirtyX == 448 && f.dirtyY == 144 && f.dirtyWidth == 8 && f.dirtyHeight == 8)
+                std::cout << "complete compact rectangle" << std::endl;
+            if (f.data[0] == 255 && f.data[1] == 255 && f.data[2] == 255) complete = true;
+        }, [](ConnectionState, const std::string&) {}, {});
+        if (engine.start() != 0) return 20;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!initialized && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(2ms);
+        engine.sendMouse(15, 16, MouseButton::LEFT, true);
+        engine.sendMouse(15, 16, MouseButton::LEFT, false);
+        while (!complete && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(2ms);
+        engine.stop();
+        return complete ? 0 : 21;
+    }
+    if (testRoute == "zrle-fragments") {
+        setVpnFixture("connected");
+        ConnectionConfig cfg;
+        cfg.host = "mac.fixture.invalid";
+        cfg.port = bridgePort;
+        cfg.password = "fixture";
+        cfg.vncSecurityPolicy = "system_vpn";
+        cfg.vncColorDepth = "32";
+        std::atomic<unsigned> frames{0};
+        std::atomic<bool> matches{true};
+        VncRfbEngine engine(cfg, [&](const VideoFrame& f) {
+            const unsigned sequence = frames.load();
+            if (!f.data || f.width != 128 || f.height != 128) { matches = false; return; }
+            for (unsigned y = 0; y < 128; ++y) {
+                for (unsigned x = 0; x < 128; ++x) {
+                    const bool moved = sequence == 1 && x < 64 && y < 64;
+                    uint32_t value = (y + (moved ? 64 : 0)) * 128 + x + (moved ? 64 : 0) + 1;
+                    value = (value ^ (value >> 16)) * 0x45d9f3bU;
+                    value = (value ^ (value >> 16)) * 0x45d9f3bU;
+                    const uint8_t* p = f.data + y * f.stride + x * 4;
+                    if (p[0] != uint8_t(value) || p[1] != uint8_t(value >> 8) ||
+                        p[2] != uint8_t(value >> 16) || p[3] != 255) matches = false;
+                }
+            }
+            ++frames;
+        }, [](ConnectionState, const std::string&) {}, {});
+        if (engine.start() != 0) return 18;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (frames.load() < 2 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(5ms);
+        engine.stop();
+        return matches.load() && frames.load() == 2 ? 0 : 19;
+    }
     if (testRoute == "pointer-priority") {
         setVpnFixture("connected");
         ConnectionConfig cfg;
@@ -26,8 +111,13 @@ int main(int argc, char** argv) {
         cfg.vncSecurityPolicy = "system_vpn";
         cfg.vncFrameRateLimit = 30;
         std::atomic<unsigned> frames{0};
+        std::atomic<bool> farPixelShown{false};
         VncRfbEngine engine(cfg, [&](const VideoFrame& f) {
-            if (f.data && f.width == 1024 && f.height == 512) ++frames;
+            if (f.data && f.width == 1024 && f.height == 512) {
+                ++frames;
+                if (f.dirtyX == 0 && f.dirtyY == 0 && f.dirtyWidth == 1 && f.dirtyHeight == 1 &&
+                    f.data[0] == 255 && f.data[1] == 255 && f.data[2] == 255) farPixelShown = true;
+            }
         }, [](ConnectionState, const std::string&) {}, {});
         if (engine.start() != 0) return 16;
         const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -42,7 +132,7 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(2ms);
         std::this_thread::sleep_for(220ms);
         engine.stop();
-        return frames.load() >= 3 ? 0 : 17;
+        return frames.load() >= 3 && farPixelShown.load() ? 0 : 17;
     }
     if (testRoute == "copy-prefix") {
         setVpnFixture("connected");
@@ -134,10 +224,10 @@ int main(int argc, char** argv) {
         }, [](ConnectionState, const std::string&) {}, {});
         if (engine.start() != 0) return 8;
         const auto deadline = std::chrono::steady_clock::now() + 6s;
-        while (delivered < 6 && std::chrono::steady_clock::now() < deadline)
+        while (delivered < 7 && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(5ms);
         engine.stop();
-        if (delivered != 6) return 9;
+        if (delivered != 7) return 9;
     }
 
     {

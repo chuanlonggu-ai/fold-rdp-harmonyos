@@ -193,6 +193,13 @@ public:
                      size_t maxOutputBytes, std::vector<uint8_t>& storage,
                      size_t& decodedSize, std::string& error);
 
+    // Feed bounded portions of one wire rectangle into the same connection
+    // dictionary. Begin with decodedSize = 0 and retain the final four wire
+    // bytes together in the last part. Only a successful last part may be drawn.
+    bool appendRectanglePart(const uint8_t* compressed, size_t compressedSize,
+                             size_t maxOutputBytes, std::vector<uint8_t>& storage,
+                             size_t& decodedSize, bool last, std::string& error);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

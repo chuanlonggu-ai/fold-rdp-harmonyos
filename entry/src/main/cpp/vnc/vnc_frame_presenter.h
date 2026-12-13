@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vnc_monitor_frames.h"
+#include "render/visible_worker_qos.h"
 #include "vnc_texture_frame.h"
 
 #include <chrono>
@@ -173,6 +174,7 @@ private:
     }
 
     static void display(State& s, const Sink& sink) {
+        VisibleWorkerQosScope qos;
         auto& pixels = s.displayPixels;
         std::unique_lock<std::mutex> lock(s.mutex);
         for (;;) {

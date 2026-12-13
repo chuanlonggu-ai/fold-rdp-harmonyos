@@ -39,9 +39,7 @@
 #include <multimedia/player_framework/native_avbuffer_info.h>
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>  // GL_TEXTURE_EXTERNAL_OES
-#if defined(__OHOS__)
-#include <qos/qos.h>
-#endif
+#include "visible_worker_qos.h"
 
 #undef LOG_DOMAIN
 #undef LOG_TAG
@@ -50,35 +48,6 @@
 
 namespace {
 constexpr size_t kMaxQueuedFrames = 12;  // was 4 — too small for 45+fps w/ safe drop policy
-
-// Codec input IPC and NativeImage presentation are continuous, user-visible
-// work. Mark only these two dedicated workers as user-initiated so HarmonyOS
-// does not demote them behind unrelated utility/background tasks during a
-// foreground stream. The setting is thread-scoped and always reset at exit.
-class DecoderThreadQosScope final {
-  public:
-    DecoderThreadQosScope() noexcept {
-#if defined(__OHOS__)
-        applied_ = OH_QoS_SetThreadQoS(QOS_USER_INITIATED) == 0;
-#endif
-    }
-
-    ~DecoderThreadQosScope() {
-#if defined(__OHOS__)
-        if (applied_) {
-            (void)OH_QoS_ResetThreadQoS();
-        }
-#endif
-    }
-
-    DecoderThreadQosScope(const DecoderThreadQosScope&) = delete;
-    DecoderThreadQosScope& operator=(const DecoderThreadQosScope&) = delete;
-
-  private:
-#if defined(__OHOS__)
-    bool applied_ = false;
-#endif
-};
 
 uint64_t SaturatingAdd(std::atomic<uint64_t>& counter, uint64_t delta) {
     if (delta == 0) {
@@ -1385,7 +1354,7 @@ void HardwareDecoder::drainInputBuffers() {
 }
 
 void HardwareDecoder::inputLoop() {
-    DecoderThreadQosScope qos;
+    VisibleWorkerQosScope qos;
     OH_LOG_INFO(LOG_APP, "[Decoder] input thread started");
     while (!inputThreadStop_.load(std::memory_order_acquire)) {
         std::unique_lock<std::mutex> lk(mutex_);
@@ -1965,7 +1934,7 @@ bool HardwareDecoder::stopRenderThread() {
 }
 
 void HardwareDecoder::renderLoop() {
-    DecoderThreadQosScope qos;
+    VisibleWorkerQosScope qos;
     OH_LOG_INFO(LOG_APP, "[Decoder] render thread started");
     while (!renderThreadStop_.load()) {
         if (surfaceRecoveryBlocked_.load(std::memory_order_acquire)) {

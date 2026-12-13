@@ -1293,9 +1293,17 @@ bool ZrleInflater::inflateInto(const uint8_t* compressed, size_t compressedSize,
                                size_t maxOutputBytes, std::vector<uint8_t>& storage,
                                size_t& decodedSize, std::string& error) {
     decodedSize = 0;
+    return appendRectanglePart(compressed, compressedSize, maxOutputBytes, storage, decodedSize, true, error);
+}
+
+bool ZrleInflater::appendRectanglePart(const uint8_t* compressed, size_t compressedSize,
+                                       size_t maxOutputBytes, std::vector<uint8_t>& storage,
+                                       size_t& decodedSize, bool last, std::string& error) {
+    size_t written = decodedSize;
+    decodedSize = 0;
     if (compressed == nullptr || compressedSize == 0 ||
         compressedSize > static_cast<size_t>(std::numeric_limits<uInt>::max()) ||
-        maxOutputBytes == 0) {
+        maxOutputBytes == 0 || written > maxOutputBytes || written > storage.size()) {
         error = "VNC ZRLE compressed input is invalid";
         return false;
     }
@@ -1303,11 +1311,11 @@ bool ZrleInflater::inflateInto(const uint8_t* compressed, size_t compressedSize,
     // to a byte boundary. zlib's Z_SYNC_FLUSH marker is the interoperable RFB
     // representation and prevents a truncated rectangle from being mistaken
     // for a complete chunk merely because inflate consumed all available input.
-    if (compressedSize < 4 ||
+    if (last && (compressedSize < 4 ||
         compressed[compressedSize - 4] != 0 ||
         compressed[compressedSize - 3] != 0 ||
         compressed[compressedSize - 2] != 0xFF ||
-        compressed[compressedSize - 1] != 0xFF) {
+        compressed[compressedSize - 1] != 0xFF)) {
         error = "VNC ZRLE rectangle lacks the required zlib flush marker";
         return false;
     }
@@ -1322,7 +1330,6 @@ bool ZrleInflater::inflateInto(const uint8_t* compressed, size_t compressedSize,
         reinterpret_cast<const Bytef*>(compressed));
     impl_->stream.avail_in = static_cast<uInt>(compressedSize);
 
-    size_t written = 0;
     uint8_t overflowProbe;
     while (true) {
         const bool atLimit = written == maxOutputBytes;
@@ -1367,7 +1374,7 @@ bool ZrleInflater::inflateInto(const uint8_t* compressed, size_t compressedSize,
             return false;
         }
     }
-    if (impl_->stream.avail_in != 0 || written == 0) {
+    if (impl_->stream.avail_in != 0 || (last && written == 0)) {
         error = "VNC ZRLE compressed rectangle is truncated";
         return false;
     }

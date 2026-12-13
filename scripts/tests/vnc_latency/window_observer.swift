@@ -7,12 +7,25 @@ import QuartzCore
 import Darwin
 
 // Emit only the two test-marker colours and their receipt times. No desktop frames are saved.
-final class Observer: NSObject, SCStreamOutput {
+final class Observer: NSObject, SCStreamOutput, SCStreamDelegate {
     var pos: (Int, Int)?
     var previous = "?"
     var bits: [(Int, Int)] = []
+    var markerSamples: [(Int, Int)] = []
+    var previousWhole = "?"
     var lastNumber = -1
+    var lastHealth = 0.0
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        print("OBSERVER_STOP", (error as NSError).domain, (error as NSError).code)
+        fflush(stdout)
+    }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of outputType: SCStreamOutputType) {
+        let now = Date().timeIntervalSince1970
+        if now - lastHealth >= 1 {
+            print("CAPTURE_CALLBACK", Int64(now*1e9), sample.imageBuffer != nil)
+            fflush(stdout)
+            lastHealth = now
+        }
         guard let pb = sample.imageBuffer else { return }
         CVPixelBufferLockBaseAddress(pb, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pb,.readOnly) }
@@ -47,6 +60,11 @@ final class Observer: NSObject, SCStreamOutput {
                 while r+1<w && color(r+1,y)=="M" {r+=1}
                 while t>0 && color(x,t-1)=="M" {t-=1}
                 while b+1<h && color(x,b+1)=="M" {b+=1}
+                for iy in [1, 2, 3] {
+                    for ix in [1, 2, 3] {
+                        markerSamples.append((l + (r-l)*ix/4, t + (b-t)*iy/4))
+                    }
+                }
                 let scale=Double(r-l+1)/128.0
                 let by=Int((Double(t+b)/2 + 80*scale).rounded())
                 bits=(0..<8).map { (Int((Double(l)+Double(8+$0*16)*scale).rounded()),by) }
@@ -74,12 +92,33 @@ final class Observer: NSObject, SCStreamOutput {
                 print("COLOR",c,Int64(Date().timeIntervalSince1970 * 1e9))
                 fflush(stdout); previous=c
             }
+            guard (c == "M" || c == "G"), markerSamples.count == 9 else { return }
+            if previousWhole != c && markerSamples.allSatisfy({ point in
+                let (px, py) = point
+                return px >= 0 && py >= 0 && px < w && py < h && color(px, py) == c
+            }) {
+                print("WHOLE_COLOR", c, Int64(Date().timeIntervalSince1970 * 1e9))
+                fflush(stdout)
+                previousWhole = c
+            }
         }
     }
 }
 @main struct Main {
-    static func main() async throws {
-        _ = NSApplication.shared
+    @MainActor static var retainedStream: SCStream?
+    @MainActor static var retainedObserver: Observer?
+
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        Task {
+            do { try await start() }
+            catch { print("OBSERVER_ERROR",error.localizedDescription); fflush(stdout); exit(2) }
+        }
+        app.run()
+    }
+
+    @MainActor static func start() async throws {
         _ = CGMainDisplayID()
         let content = try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:false)
         let windows = content.windows.filter { w in
@@ -100,9 +139,10 @@ final class Observer: NSObject, SCStreamOutput {
         config.width=Int(w.frame.width);config.height=Int(w.frame.height)
         config.minimumFrameInterval=CMTime(value:1,timescale:60);config.queueDepth=3;config.showsCursor=false
         config.ignoreShadowsSingleWindow=true;config.pixelFormat=kCVPixelFormatType_32BGRA
-        let observer=Observer();let stream=SCStream(filter:filter,configuration:config,delegate:nil)
+        let observer=Observer();let stream=SCStream(filter:filter,configuration:config,delegate:observer)
         try stream.addStreamOutput(observer,type:.screen,sampleHandlerQueue:DispatchQueue(label:"test-marker"))
         try await stream.startCapture()
-        while !Task.isCancelled {try await Task.sleep(nanoseconds:1_000_000_000)}
+        retainedStream = stream
+        retainedObserver = observer
     }
 }

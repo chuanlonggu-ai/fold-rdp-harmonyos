@@ -980,3 +980,30 @@ RDP_TEST_CASE(vnc_inflate_reuses_scratch_without_exposing_a_previous_rectangle) 
     RDP_ASSERT(!stream.inflateInto(third.data(), third.size(), large.size()-1, scratch, used, error));
     RDP_ASSERT_EQ(used, size_t{0});
 }
+
+RDP_TEST_CASE(vnc_zrle_fragmented_rectangles_preserve_stream_and_enforce_total_bound) {
+    z_stream compressor{};
+    RDP_ASSERT_EQ(deflateInit(&compressor, Z_BEST_SPEED), Z_OK);
+    const std::vector<uint8_t> pixels(1U << 20, 73);
+    const auto first = deflateSyncFlush(compressor, pixels);
+    const auto second = deflateSyncFlush(compressor, pixels);
+    deflateEnd(&compressor);
+    VncRfbProtocol::ZrleInflater inflater;
+    std::string error;
+    size_t used = 0;
+    std::vector<uint8_t> scratch;
+    RDP_ASSERT(inflater.appendRectanglePart(first.data(), 1, pixels.size(), scratch, used, false, error));
+    RDP_ASSERT(inflater.appendRectanglePart(first.data()+1, first.size()-5, pixels.size(), scratch, used, false, error));
+    RDP_ASSERT(inflater.appendRectanglePart(first.data()+first.size()-4, 4, pixels.size(), scratch, used, true, error));
+    RDP_ASSERT_EQ(used, pixels.size());
+    RDP_ASSERT(std::equal(pixels.begin(), pixels.end(), scratch.begin()));
+    used = 0;
+    const auto half = second.size()/2;
+    RDP_ASSERT(inflater.appendRectanglePart(second.data(), half, pixels.size()-1, scratch, used, false, error));
+    RDP_ASSERT(!inflater.appendRectanglePart(second.data()+half, second.size()-half, pixels.size()-1, scratch, used, true, error));
+    RDP_ASSERT_EQ(used, size_t{0});
+    VncRfbProtocol::ZrleInflater truncated;
+    RDP_ASSERT(truncated.appendRectanglePart(first.data(), first.size()-4, pixels.size(), scratch, used, false, error));
+    RDP_ASSERT(!truncated.appendRectanglePart(first.data()+first.size()-4, 3, pixels.size(), scratch, used, true, error));
+    RDP_ASSERT_EQ(used, size_t{0});
+}

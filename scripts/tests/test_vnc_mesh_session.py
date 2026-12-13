@@ -129,10 +129,10 @@ def verify_capture_under_load(stream):
 
     request(0)
     observed = []
-    for frame in range(6):
-        # Three slow deliveries, two small edits, then a large update. A
-        # delayed tail must never suspend the independent capture deadline.
-        broad = frame not in (3, 4)
+    for frame in range(7):
+        # After three sustained heavy replies the fourth must finish before
+        # another background capture is sent. Small edits restore prefetch.
+        broad = frame not in (4, 5)
         w, h = (512, 128) if broad else (1, 1)
         header = bytes([0, 0, 0, 1]) + struct.pack("!HHHHi", 0, 0, w, h, 0)
         pixels = bytes(w * h * pixel_bytes)
@@ -147,9 +147,9 @@ def verify_capture_under_load(stream):
             stream.sendall(pixels[1024:])
         else:
             stream.sendall(header + pixels)
-        if frame != 5:
+        if frame != 6:
             request(1)
-    assert observed == [True] * 4, observed
+    assert observed == [True, True, True, False, True], observed
     print("Capture before each delayed Raw payload tail:", observed, flush=True)
 
 
@@ -306,6 +306,141 @@ def copy_prefix_timing(binary, require_overlap):
                 client.wait()
 
 
+def verify_hover_capture_order(binary):
+    full = (0, 0, 512, 256)
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        with subprocess.Popen([str(binary), str(listener.getsockname()[1]), "hover-then-down"],
+                              stdin=subprocess.PIPE) as client:
+            def action(code):
+                client.stdin.write(code + b"\n")
+                client.stdin.flush()
+
+            stream, _ = listener.accept()
+            with stream:
+                stream.settimeout(3)
+                stream.sendall(b"RFB 003.889\n")
+                authenticate(stream, 512, 256)
+                pixel_bytes = receive(stream, 20)[4] // 8
+                assert receive(stream, 2) == bytes((2, 0))
+                receive(stream, 4 * int.from_bytes(receive(stream, 2), "big"))
+                raw = bytes((0, 0, 0, 1)) + struct.pack("!4Hi", *full, 0) + bytes(512*256*pixel_bytes)
+                req = struct.pack("!BB4H", 3, 1, *full)
+                for i in range(4):
+                    assert receive(stream, 10) == struct.pack("!BB4H", 3, int(i != 0), *full)
+                    stream.sendall(raw[:1024])
+                    time.sleep(.08)
+                    if i == 3:
+                        action(b"m")
+                        assert receive(stream, 6) == struct.pack("!BBHH", 5, 0, 41, 10)
+                    stream.sendall(raw[1024:])
+                # A slow link just delivered a full frame. This is the first
+                # movement after idle; a DOWN within that one service interval
+                # must beat the next regular request onto the RFB stream.
+                assert not select.select([stream], [], [], .09)[0], "old frame requested ahead of approaching press"
+                action(b"d")
+                assert receive(stream, 6) == struct.pack("!BBHH", 5, 1, 41, 10)
+                assert receive(stream, 10) == req
+                action(b"u")
+                assert receive(stream, 6) == struct.pack("!BBHH", 5, 0, 41, 10)
+                stream.sendall(raw)
+                assert receive(stream, 10) == req
+                # A separate hover without a press must still allow idle updates.
+                time.sleep(.32)
+                action(b"m")
+                assert receive(stream, 6) == struct.pack("!BBHH", 5, 0, 42, 10)
+                stream.sendall(raw)
+                for x in range(43, 47):
+                    time.sleep(.02)
+                    action(b"m")
+                    assert receive(stream, 6) == struct.pack("!BBHH", 5, 0, x, 10)
+                assert select.select([stream], [], [], .12)[0], "repeated hover starved normal capture"
+                assert receive(stream, 10) == req
+                action(b"q")
+                assert client.wait(timeout=4) == 0
+                print("First hover reserved one slow-link interval; press beat background and hover did not starve it.")
+
+
+def verify_compact_progress(binary):
+    def raw(x, y, w, h, pixel):
+        return struct.pack("!4Hi", x, y, w, h, 0) + pixel * (w*h)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        with subprocess.Popen([str(binary), str(listener.getsockname()[1]), "compact-progress"],
+                              stdout=subprocess.PIPE) as client:
+            stream, _ = listener.accept()
+            with stream:
+                stream.settimeout(4)
+                stream.sendall(b"RFB 003.889\n")
+                authenticate(stream, 512, 256)
+                assert receive(stream, 20)[:6] == bytes((0, 0, 0, 0, 32, 24))
+                assert receive(stream, 2) == bytes((2, 0))
+                receive(stream, 4 * int.from_bytes(receive(stream, 2), "big"))
+                assert receive(stream, 10) == struct.pack("!BB4H", 3, 0, 0, 0, 512, 256)
+                stream.sendall(bytes((0, 0, 0, 1)) + raw(0, 0, 512, 256, bytes(4)))
+                buttons = []
+                while len(buttons) != 2:
+                    op = receive(stream, 1)[0]
+                    if op == 3:
+                        receive(stream, 9)
+                    else:
+                        assert op == 5
+                        mask, x, y = struct.unpack("!BHH", receive(stream, 5))
+                        assert (x, y) == (15, 16)
+                        buttons.append(mask)
+                assert buttons == [1, 0]
+                scroll = raw(0, 1, 512, 128, bytes((45, 45, 45, 0)))
+                stream.sendall(bytes((0, 0, 0, 3)) + scroll[:20])
+                time.sleep(.04)
+                stream.sendall(scroll[20:] + raw(448, 144, 8, 8, bytes((0, 255, 0, 0))))
+                assert select.select([client.stdout], [], [], 1)[0], "client waited for an unrelated rectangle"
+                assert client.stdout.readline().strip() == b"complete compact rectangle"
+                stream.sendall(raw(0, 0, 1, 1, bytes((255, 255, 255, 0))))
+                assert client.wait(timeout=4) == 0, "final update missing earlier or later pixels"
+                print("All 64 changed pixels arrived before the tail, and the completed frame retained both edits.")
+
+
+def verify_fragmented_zrle(binary):
+    # Four incompressible tiles span several input blocks. The next rectangle
+    # repeats the last tile from the same deflate dictionary at a new location.
+    def tile(left, top):
+        out = bytearray([0])  # ZRLE raw tile with three wire bytes per pixel
+        for y in range(top, top + 64):
+            for x in range(left, left + 64):
+                value = y * 128 + x + 1
+                for _ in range(2):
+                    value = ((value ^ (value >> 16)) * 0x45d9f3b) & 0xffffffff
+                out.extend(value.to_bytes(4, "little")[:3])
+        return out
+
+    tiles = [tile(x, y) for y in (0, 64) for x in (0, 64)]
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        with subprocess.Popen([str(binary), str(listener.getsockname()[1]), "zrle-fragments"]) as client:
+            stream, _ = listener.accept()
+            with stream:
+                stream.settimeout(4)
+                stream.sendall(b"RFB 003.889\n")
+                authenticate(stream, 128, 128)
+                assert receive(stream, 20)[:6] == bytes((0, 0, 0, 0, 32, 24))
+                assert receive(stream, 2) == bytes((2, 0))
+                receive(stream, 4 * int.from_bytes(receive(stream, 2), "big"))
+                compressor = zlib.compressobj()
+                for i, (size, raw) in enumerate([(128, b"".join(tiles)), (64, tiles[-1])]):
+                    assert receive(stream, 10) == struct.pack("!BB4H", 3, i, 0, 0, 128, 128)
+                    data = compressor.compress(raw) + compressor.flush(zlib.Z_SYNC_FLUSH)
+                    if i == 0:
+                        assert len(data) > 2 * 16384, "first update must span multiple decode blocks"
+                    else:
+                        assert len(data) < 500, "second update must reuse the existing dictionary"
+                    stream.sendall(bytes((0, 0, 0, 1)) + struct.pack("!4HiI", 0, 0, size, size, 16, len(data)))
+                    for start in range(0, len(data), 8191):
+                        stream.sendall(data[start:start+8191])
+                assert client.wait(timeout=5) == 0, "streamed tiles differ from the expected full framebuffer"
+                print("Fragmented ZRLE: all 16384 BGRA pixels matched on both dictionary-linked updates.")
+
+
 def verify_priority_capture(binary):
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(5)
@@ -329,15 +464,16 @@ def verify_priority_capture(binary):
                 assert receive(stream, 10) == req(1)
                 time.sleep(.07)
                 stream.sendall(frame)
-                # Leave the ordinary incremental outstanding. At the screen's
-                # lower right a burst of three clicks must add only one bounded
-                # area. It follows DOWN immediately, before the corresponding UP.
+                # A click at the edge can open a window anywhere. Its bounded
+                # extra request must include the opposite edge, follow DOWN
+                # and precede UP. Further button edges retain their wire order.
                 buttons, requests = [], []
                 while len(buttons) < 6:
                     opcode = receive(stream, 1)[0]
                     if opcode == 3:
                         body = struct.unpack("!B4H", receive(stream, 9))
-                        if not body[0]: assert buttons == [1]
+                        if requests:
+                            assert buttons == [1], "interaction request must follow the first DOWN"
                         requests.append(body)
                     else:
                         assert opcode == 5
@@ -345,13 +481,14 @@ def verify_priority_capture(binary):
                         assert (x, y) == (1012, 503)
                         buttons.append(mask)
                 assert buttons == [1, 0] * 3
-                assert requests == [(1, *full), (0, 640, 384, 384, 128)], requests
-                # One coalesced response satisfies both requests. The reader
-                # must resume ordinary whole-selected-screen damage tracking.
-                stream.sendall(frame)
+                assert requests == [(1, *full), (1, *full)], requests
+                # The click was at the bottom right, but the only changed pixel
+                # is at the top left. One response can satisfy both requests.
+                far_pixel = struct.pack("!4Hi", 0, 0, 1, 1, 0) + bytes([255]) * pixel_bytes
+                stream.sendall(bytes([0, 0, 0, 1]) + far_pixel)
                 assert receive(stream, 10) == req(1)
                 assert client.wait(timeout=3) == 0
-                print("Click burst: one clipped refresh, ordered edges, whole-screen updates resumed.")
+                print("Click burst: one full-selected incremental, ordered edges, ordinary polling resumed.")
 
 
 if __name__ == "__main__":
@@ -381,6 +518,9 @@ if __name__ == "__main__":
         if options.compare_copy_reference:
             raise SystemExit(0)
         verify_priority_capture(binary)
+        verify_fragmented_zrle(binary)
+        verify_compact_progress(binary)
+        verify_hover_capture_order(binary)
         run(binary, "broker")
         run(binary, "vpn")
         run(binary, "legacy")

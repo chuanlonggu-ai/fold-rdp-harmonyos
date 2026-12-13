@@ -1,6 +1,6 @@
 
-export const CURRENT_RELEASE_VERSION: string = '1.2.30';
-export const CURRENT_RELEASE_VERSION_CODE: number = 1001044;
+export const CURRENT_RELEASE_VERSION: string = '1.2.31';
+export const CURRENT_RELEASE_VERSION_CODE: number = 1001045;
 
 export interface ReleaseNotePage {
   id: string;
@@ -16,7 +16,8 @@ export interface ReleaseNotePage {
 
 /** One-line summary shown under the version in the 1.1.6+ 「新功能」 list. */
 export function releaseHeadline(version: string): string {
-  if (version === CURRENT_RELEASE_VERSION) return '支持可选 Mac VNC 服务端的无损压缩与全选屏点击刷新。';
+  if (version === CURRENT_RELEASE_VERSION) return '普通 VNC 直连在操作后跟踪整块已选屏幕的变化。';
+  if (version === '1.2.30') return '支持可选 Mac VNC 服务端的无损压缩与全选屏点击刷新。';
   if (version === '1.2.29') return 'VNC 链路繁忙时优先刷新点击位置，再更新整块选屏。';
   if (version === '1.2.28') return '普通 VNC 使用当前系统组网，专用转发可单独选择。';
   if (version === '1.2.27') return 'VNC 操作后停图时重新取图，系统 VPN 显示具体连接错误，RDP 切屏后核对首帧再恢复输入。';
@@ -51,6 +52,7 @@ export function releaseHeadline(version: string): string {
 
 export function pagesForReleasedVersion(version: string): ReleaseNotePage[] {
   if (version === CURRENT_RELEASE_VERSION) return currentReleasePages();
+  if (version === '1.2.30') return release1230Pages();
   if (version === '1.2.29') return release1229Pages();
   if (version === '1.2.28') return release1228Pages();
   if (version === '1.2.27') return release1227Pages();
@@ -92,6 +94,11 @@ export function currentReleasePageCount(): number {
 }
 
 function currentReleasePages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-direct-input', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '普通 VNC 直连回显', desc: '点击后跟踪整块已选屏幕的变化，包括远离指针的窗口反馈。' }];
+}
+
+function release1230Pages(): ReleaseNotePage[] {
   return [{ id: 'vnc-lossless-relay', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
     tag: '改进', title: 'Mac 屏幕共享无损转发', desc: '可选 Mac 组件压缩屏幕变化，通过原有 VNC 密码认证，点击后跟踪整个选屏内的变化。' }];
 }

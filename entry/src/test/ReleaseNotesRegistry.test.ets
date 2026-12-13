@@ -13,11 +13,12 @@ function containsPage(pages: ReleaseNotePage[], id: string): boolean {
 export default function releaseNotesRegistryTest(): void {
   describe('ReleaseNotesRegistry', (): void => {
     it('lists_the_current_fold_release_notes', 0, (): void => {
-      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.30');
+      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.31');
       const pages: ReleaseNotePage[] = pagesForReleasedVersion(CURRENT_RELEASE_VERSION);
       expect(pages.length).assertEqual(1);
       expect(currentReleasePageCount()).assertEqual(1);
-      expect(pages[0].id).assertEqual('vnc-lossless-relay');
+      expect(pages[0].id).assertEqual('vnc-direct-input');
+      expect(pagesForReleasedVersion('1.2.30')[0].id).assertEqual('vnc-lossless-relay');
       expect(pagesForReleasedVersion('1.2.29')[0].id).assertEqual('vnc-pointer-refresh');
       expect(pagesForReleasedVersion('1.2.28')[0].id).assertEqual('system-mesh-routing');
       expect(pagesForReleasedVersion('1.2.27')[0].id).assertEqual('desktop-stall-recovery');
