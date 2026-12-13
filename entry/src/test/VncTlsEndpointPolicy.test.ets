@@ -38,6 +38,7 @@ function accountScope(): VncTlsAccountScopeInput {
 
 export default function vncTlsEndpointPolicyTest(): void {
   describe('VncTlsEndpointPolicy', (): void => {
+
     it('binds_direct_tls_to_the_host_owner', 0, (): void => {
       const result = resolveVncTlsEndpoint(host(), null);
       expect(result.ok).assertTrue();

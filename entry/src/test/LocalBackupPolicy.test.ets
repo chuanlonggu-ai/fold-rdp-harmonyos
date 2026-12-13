@@ -118,22 +118,23 @@ function portableVncHostRow(
 export default function localBackupPolicyTest(): void {
   describe('LocalBackupPolicy', (): void => {
     it('protects_all_representations_before_serializing_or_merging', 0, (): void => {
-      const display: string = JSON.stringify({ _remoteDeskExtensionV1: { password: 'test-legacy-password' } });
-      const data: PortableBackupData = {
-        tables: {
-          remotehosts: [{ id: 'h', passward: 'test-legacy-password', displayconfig: display }],
-          rdpcredentials: [{ id: 'r', password: 'test-legacy-password' }],
-          rustdeskrelays: [{ id: 's', accountsjson: '[{"id":"a","password":"test-legacy-password"}]' }],
-          sshkeys: [{ id: 'k', privatekey: 'test-legacy-password' }],
-          totpentries: [{ id: 't', secret: 'test-legacy-password' }],
-          vncrecordv2: [{ ciphertext: 'test-legacy-password' }]
-        },
-        extensions: [{ tablename: 'remotehosts', recordid: 'h', payload: JSON.stringify({
-          sshproxypassword: 'test-legacy-password', localdisplayconfig: display }) },
-          { tablename: 'rdprestrictedadminsecrets', recordid: 'r',
-            payload: '{"hash":"test-legacy-password","binding":"test-legacy-password"}' }],
-        localTables: { vnclocalrecords: [{ ciphertext: 'test-legacy-password' }] }
-      };
+      const display: string = '{"_remoteDeskExtensionV1":{"password":"test-legacy-password"}}';
+      const tables: Record<string, Array<Record<string, string>>> = {};
+      tables['remotehosts'] = [{ 'id': 'h', 'passward': 'test-legacy-password', 'displayconfig': display }];
+      tables['rdpcredentials'] = [{ 'id': 'r', 'password': 'test-legacy-password' }];
+      tables['rustdeskrelays'] = [{ 'id': 's', 'accountsjson': '[{"id":"a","password":"test-legacy-password"}]' }];
+      tables['sshkeys'] = [{ 'id': 'k', 'privatekey': 'test-legacy-password' }];
+      tables['totpentries'] = [{ 'id': 't', 'secret': 'test-legacy-password' }];
+      tables['vncrecordv2'] = [{ 'ciphertext': 'test-legacy-password' }];
+      const hostExtension: Record<string, string> = { 'sshproxypassword': 'test-legacy-password', 'localdisplayconfig': display };
+      const extensions: Array<Record<string, string>> = [
+        { 'tablename': 'remotehosts', 'recordid': 'h', 'payload': JSON.stringify(hostExtension) },
+        { 'tablename': 'rdprestrictedadminsecrets', 'recordid': 'r',
+          'payload': '{"hash":"test-legacy-password","binding":"test-legacy-password"}' }
+      ];
+      const localTables: Record<string, Array<Record<string, string>>> = {};
+      localTables['vnclocalrecords'] = [{ 'ciphertext': 'test-legacy-password' }];
+      const data: PortableBackupData = { tables: tables, extensions: extensions, localTables: localTables };
       const redacted: LocalBackupDocument = createLocalBackupDocument(
         data.tables, 100, 'test', data.extensions, {}, 'owner', 3, true, 'redacted');
       expect(JSON.stringify(redacted).indexOf('test-legacy-password')).assertEqual(-1);

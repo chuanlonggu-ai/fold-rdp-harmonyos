@@ -4,7 +4,7 @@ import { CloudStore } from './CloudStore';
 import { VncRecord } from '../model/VncRecord';
 import {
   VncHostValues, VncTransport, VncRepeaterMode, VncScalingMode, VncSecurityPolicy,
-  defaultVncSettings, validateVncHost, vncHostPayload, finalizeVncRecord,
+  effectiveVncSecurityPolicy, defaultVncSettings, validateVncHost, vncHostPayload, finalizeVncRecord,
   vncHostRequiresLocalStorage
 } from './VncModelPolicy';
 import { VncCloudSyncService } from './VncCloudSyncService';
@@ -270,7 +270,7 @@ export class VncHostService {
       displayOverrideEnabled: values.displayOverrideEnabled,
       scalingMode: values.scalingMode,
       clipboardEnabled: values.clipboardEnabled,
-      securityPolicy: values.securityPolicy,
+      securityPolicy: effectiveVncSecurityPolicy(values.securityPolicy),
       tls: values.tls,
       locked: values.locked,
       lockType: values.lockType,
@@ -296,7 +296,7 @@ export class VncHostService {
       // Missing means a legacy record. Preserve its saved scaling choice.
       displayOverrideEnabled: true, scalingMode: defaults.scalingMode,
       clipboardEnabled: defaults.clipboardEnabled,
-      securityPolicy: defaults.securityPolicy, tls: false,
+      securityPolicy: 'secure_only', tls: false,
       locked: false, lockType: 0
     };
     try {

@@ -1171,7 +1171,7 @@ export struct RustDeskRelayPage {
       displayOverrideEnabled: false,
       scalingMode: 'fit',
       clipboardEnabled: false,
-      securityPolicy: gateway.tls ? 'secure_only' : 'trusted_network',
+      securityPolicy: gateway.tls ? 'secure_only' : 'system_vpn',
       tls: gateway.tls,
       locked: false,
       lockType: 0

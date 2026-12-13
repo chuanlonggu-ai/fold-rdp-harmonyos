@@ -4,6 +4,7 @@ import { settingsUsageGuidePages } from '../services/GuideContentRegistry';
 import { SshSkinSettingsPanel } from '../components/ssh/skin/SshSkinSettingsPanel';
 import { SshAddBasicFields } from '../common/SshAddBasicFields';
 import { SshConnectionPreflightSheet } from '../components/SshConnectionPreflightSheet';
+import { KeyVaultWriteGate } from '../components/KeyVaultWriteGate';
 import { SshAuthenticatedHandoff } from '../services/ssh/auth/SshAuthenticatedHandoff';
 import { DEBUG } from 'BuildProfile';
 import { SshSessionContext, SshSessionStore } from '../services/SshSessionStore';
@@ -66,7 +67,7 @@ import { VncHostService, VncHostView } from '../services/VncHostService';
 import { VncGatewayService } from '../services/VncGatewayService';
 import { VncGatewayView } from '../services/VncGatewayService';
 import {
-  vncSecurityPolicyHint,
+  vncSecurityPolicyHint, vncSecurityPolicyLabel,
   VncHostValues, VncTransport, VncRepeaterMode, VncScalingMode, VncSecurityPolicy,
   VncTrustCertificateMetadata, validateVncHost
 } from '../services/VncModelPolicy';
@@ -1040,6 +1041,8 @@ struct HostListPage {
   @State expandedHostGroup: string = '';
   @State activeRemoteHostId: string = '';
   @State accountDisplayName: string = '';
+  @State accountSignInPending: boolean = false;
+  @State accountSignInMessage: string = '';
   @State accountAvatarUrl: string = '';
   @State appCloneLocalOnly: boolean = false;
   @State appCloneIsClone: boolean = false;
@@ -9233,7 +9236,7 @@ struct HostListPage {
       // Plaintext VNC still requires an explicit, endpoint-bound confirmation.
       // Do not model it as certificate trust: no pin or trust record is created.
       this.vncCertificateState = VncCertificatePreflightState.PLAINTEXT_WARNING;
-      this.vncCertificateWarning = '当前 endpoint 未启用 TLS，仅在确认网络可信时继续。';
+      this.vncCertificateWarning = vncSecurityPolicyLabel(host.securityPolicy) + '连接 ' + this.vncCertificateEndpoint.connectHost + '。目标未启用 TLS，请确认该地址属于当前授权的电脑。';
       this.openSheetSafely((): void => {
         this.openRemoteHostSheet(REMOTE_HOST_SHEET_VNC_CERTIFICATE, (): void => {
           this.showVncCertificatePreflight = true;
@@ -10626,7 +10629,7 @@ struct HostListPage {
         if (!endpoint.tlsRequired) {
           if (endpoint.transport !== 'direct_tcp') throw new Error('E-VNC-MESH-GATEWAY');
           const result = await FoldMeshDialService.probeVnc(endpoint.connectHost, endpoint.connectPort,
-            endpoint.securityPolicy === 'system_vpn');
+            endpoint.securityPolicy !== 'backtopc');
           if (result !== 'rfb') throw new Error(result);
           ok = true;
           vncResult = '端口 ' + endpoint.connectPort + ' 已返回 VNC 协议响应';
@@ -12258,12 +12261,15 @@ struct HostListPage {
 
   // 直接从设置页呼出系统 Huawei ID 登录 (不跳转 LoginPage)
   private async triggerSystemLogin(): Promise<void> {
+    if (this.accountSignInPending) { return; }
     if (this.appCloneLocalOnly) {
       promptAction.showToast({
         message: '应用分身使用本地模式，华为账号登录已关闭', duration: 2200
       });
       return;
     }
+    this.accountSignInMessage = '';
+    this.accountSignInPending = true;
     try {
       const request = new authentication.HuaweiIDProvider().createAuthorizationWithHuaweiIDRequest();
       request.forceAuthorization = true;
@@ -12274,13 +12280,16 @@ struct HostListPage {
       const response: authentication.AuthorizationWithHuaweiIDResponse =
         await controller.executeRequest(request);
       const credential: authentication.AuthorizationWithHuaweiIDCredential | undefined = response.data;
-      if (!credential) { return; }
+      if (!credential) {
+        this.accountSignInMessage = '没有收到华为账号授权结果，请重试。';
+        return;
+      }
       const dataObj: Record<string, Object> = credential as Record<string, Object>;
       const nickName: string = (dataObj['nickName'] as string) ?? '';
       const avatarUri: string = (dataObj['avatarUri'] as string) ?? '';
       const unionId: string = (credential.unionID ?? '').trim();
       if (unionId.length === 0) {
-        promptAction.showToast({ message: '登录失败：账号没有返回稳定标识', duration: 2500 });
+        this.accountSignInMessage = '登录失败：账号没有返回稳定标识，请重试。';
         return;
       }
       const transition: AccountTransitionResult =
@@ -12293,10 +12302,7 @@ struct HostListPage {
           avatarUrl: avatarUri
         });
       if (!transition.ok) {
-        promptAction.showToast({
-          message: transition.message === '' ? '登录失败：账号数据域切换未完成' : transition.message,
-          duration: 2500
-        });
+        this.accountSignInMessage = transition.message || '账号数据尚未准备好，请重试登录。';
         return;
       }
       // 刷新 UI 状态
@@ -12306,9 +12312,20 @@ struct HostListPage {
       this.applyCloudUserSettings();
       this.refreshMoonlightDirectory();
       this.scheduleHostListLoad(false);
+      if (this.settingsLeafSheetMode === SETTINGS_SHEET_ACCOUNT) { this.closeSettingsLeafSheet(); }
       promptAction.showToast({ message: '登录成功', duration: 1500 });
-    } catch (_err) {
-      // 用户取消或登录失败, 静默
+    } catch (error) {
+      const code = (error as BusinessError)?.code;
+      if (code === authentication.AuthenticationErrorCode.USER_CANCELED) {
+        this.accountSignInMessage = '已取消登录，可继续使用本地功能。';
+      } else if (code === authentication.AuthenticationErrorCode.APP_NOT_AUTHORIZED) {
+        this.accountSignInMessage = '还未取得华为账号授权。可重试登录，或继续使用本地功能。';
+      } else {
+        const detail = typeof code === 'number' ? '（错误码 ' + code + '）' : '';
+        this.accountSignInMessage = '华为账号登录未完成' + detail + '，请重试。';
+      }
+    } finally {
+      this.accountSignInPending = false;
     }
   }
 
@@ -14221,6 +14238,7 @@ struct HostListPage {
         })
       }
       .width('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
       .padding({ left: this.fabEdgePadding(), right: this.fabEdgePadding() })
       .justifyContent(shouldUseGripFabAlignment(this.isDesktopDevice, this.breakpoint) ? this.getFabAlignment() : FlexAlign.Start)
       .position({ x: 0, y: '100%' })
@@ -20941,7 +20959,7 @@ struct HostListPage {
           .fontColor(this.pal().text).fontFamily(this.font())
         Text(this.rdpDesktopPresetLabel()).fontSize(11).fontColor(this.pal().text3).fontFamily(this.font())
       }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 4 })
-    }.layoutWeight(1)
+    }.width('100%').layoutWeight(this.settingsModern() && this.breakpoint !== 'sm' ? 0 : 1)
   }
 
   @Builder rdpResolutionPresetChip(label: string, id: string) {
@@ -21751,6 +21769,21 @@ struct HostListPage {
   }
 
   @Builder hostAddSheetContent() {
+    if (this.editingHostId === '' && DataCrypto.getInstance().isSetupComplete() &&
+      (this.activeHostAddProtocol() === 'rdp' || this.activeHostAddProtocol() === 'ssh')) {
+      KeyVaultWriteGate({
+        unlockTitle: '解锁主机配置',
+        purpose: '请输入本机加密主密码，解锁后继续添加主机。',
+        onClose: (): void => { this.requestAddSheetCloseByUser(); }
+      }) {
+        this.hostAddFormContent()
+      }
+    } else {
+      this.hostAddFormContent()
+    }
+  }
+
+  @Builder hostAddFormContent() {
     if (this.addSheetShowsModernPicker) {
       HostAddWizardSheet({
         // Opening the local add flow must not depend on an optional native
@@ -22183,14 +22216,14 @@ struct HostListPage {
           .backgroundColor(this.vncHostSecurityPolicy === 'secure_only' ? this.accentColor : this.pal().surface)
           .fontColor(this.vncHostSecurityPolicy === 'secure_only' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
           .onClick((): void => { this.vncHostSecurityPolicy = 'secure_only'; this.vncHostTls = true; })
-        Button('系统 VPN').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
+        Button('当前组网').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
           .backgroundColor(this.vncHostSecurityPolicy === 'system_vpn' ? this.accentColor : this.pal().surface)
           .fontColor(this.vncHostSecurityPolicy === 'system_vpn' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
           .onClick((): void => { this.vncHostSecurityPolicy = 'system_vpn'; this.vncHostTls = false; })
-        Button('BackToPC').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
-          .backgroundColor(this.vncHostSecurityPolicy !== 'system_vpn' && this.vncHostSecurityPolicy !== 'secure_only' ? this.accentColor : this.pal().surface)
-          .fontColor(this.vncHostSecurityPolicy !== 'system_vpn' && this.vncHostSecurityPolicy !== 'secure_only' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
-          .onClick((): void => { this.vncHostSecurityPolicy = 'trusted_network'; this.vncHostTls = false; })
+        Button('专用转发').layoutWeight(1).height(32).fontSize(10).borderRadius(8).margin({ left: 5 })
+          .backgroundColor(this.vncHostSecurityPolicy === 'backtopc' ? this.accentColor : this.pal().surface)
+          .fontColor(this.vncHostSecurityPolicy === 'backtopc' ? appUiOnAccentText(this.accentColor) : this.pal().text2)
+          .onClick((): void => { this.vncHostSecurityPolicy = 'backtopc'; this.vncHostTls = false; })
       }.width('100%').margin({ bottom: 8 })
       Row() {
         Text('TLS').fontSize(13).fontColor(this.pal().text).fontFamily(this.font()).layoutWeight(1)
@@ -22488,7 +22521,7 @@ struct HostListPage {
             Row() {
               Row() {
                 Text('直连此设备').fontSize(13).fontColor(this.pal().text).fontFamily(this.font())
-                Text('使用对端 Tailscale 地址').fontSize(10).fontColor(this.pal().text3).fontFamily(this.font()).margin({ left: 4 })
+                Text('使用对端组网地址').fontSize(10).fontColor(this.pal().text3).fontFamily(this.font()).margin({ left: 4 })
               }.layoutWeight(1)
               Toggle({ type: ToggleType.Switch, isOn: this.sheetRustdeskDirectEnabled })
                 .selectedColor(this.accentColor)
@@ -22506,7 +22539,7 @@ struct HostListPage {
             if (this.sheetRustdeskDirectEnabled) {
               Row() {
                 Column() {
-                  this.fieldRow('直连地址', '对端 Tailscale IP 或设备名', this.sheetRustdeskDirectHost,
+                  this.fieldRow('直连地址', '对端组网 IP 或设备名', this.sheetRustdeskDirectHost,
                     (v: string): void => { this.sheetRustdeskDirectHost = v; })
                 }.width('60%')
                 Column() {
@@ -23759,12 +23792,14 @@ struct HostListPage {
           .backgroundColor(this.pal().surface).fontColor(this.pal().danger).borderRadius(12)
           .onClick(() => { this.confirmLogout(); })
       } else {
-        Button('华为账号登录').width('86%').height(46).fontSize(13).fontWeight(FontWeight.Normal)
+        if (this.accountSignInMessage !== '') {
+          Text(this.accountSignInMessage).width('86%').fontSize(13).fontColor(this.pal().text2)
+            .margin({ bottom: 12 })
+        }
+        Button(this.accountSignInPending ? '正在登录…' : '华为账号登录').width('86%').height(46).fontSize(13).fontWeight(FontWeight.Normal)
           .backgroundColor(this.accentColor).fontColor(appUiOnAccentText(this.accentColor)).borderRadius(12)
-          .onClick(() => {
-            this.closeSettingsLeafSheet();
-            this.triggerSystemLogin();
-          })
+          .enabled(!this.accountSignInPending)
+          .onClick(() => { void this.triggerSystemLogin(); })
       }
       Blank().height(32)
     }.width('100%')
@@ -23840,8 +23875,8 @@ struct HostListPage {
     this.vncHostRememberPassword = false;
     this.vncHostViewOnly = true; this.vncHostDisplayOverrideEnabled = false;
     this.vncHostScalingMode = 'fit';
-    this.vncHostClipboardEnabled = false; this.vncHostSecurityPolicy = 'secure_only';
-    this.vncHostTls = true;
+    this.vncHostClipboardEnabled = false; this.vncHostSecurityPolicy = 'system_vpn';
+    this.vncHostTls = false;
   }
 
   private commitClassicVncSave(values: VncHostValues, recordId: string, password: string,
@@ -23849,8 +23884,8 @@ struct HostListPage {
     securityConfirmed: boolean = false): void {
     if (values.securityPolicy === 'allow_plaintext' && !securityConfirmed) {
       promptAction.showDialog({
-        title: '使用BackToPC连接 VNC',
-        message: '关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。',
+        title: '使用当前组网连接 VNC',
+        message: '关闭主机 TLS 时，请确认当前组网提供到目标电脑的加密路由。',
         buttons: [{ text: '取消', color: this.pal().text2 }, { text: '确认保存', color: this.pal().danger }]
       }).then((result: Object): void => {
         const dialogResult: Record<string, number> = result as Record<string, number>;

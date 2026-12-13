@@ -2,7 +2,8 @@
 
 import { common } from '@kit.AbilityKit';
 import { mdns } from '@kit.NetworkKit';
-import { describe, it, expect } from '@ohos/hypium';
+import { expect } from '@ohos/hypium';
+import { auditedDescribe as describe, auditedIt as it } from '../main/ets/services/FocusedTestRegistrationAudit';
 import { MoonlightAddress } from '../main/ets/model/MoonlightModels';
 import {
   MOONLIGHT_MDNS_SERVICE_TYPE,

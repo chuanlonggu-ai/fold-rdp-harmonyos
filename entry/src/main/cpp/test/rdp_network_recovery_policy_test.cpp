@@ -323,3 +323,46 @@ RDP_TEST_CASE(rdp_skeleton_terminal_network_failure_scrubs_reconnect_credentials
     RDP_ASSERT(config.password.empty());
     RDP_ASSERT(config.rdpRestrictedAdminHash.empty());
 }
+
+RDP_TEST_CASE(rdp_transport_loss_retries_one_live_owner_without_advancing_os_generation) {
+    RdpNetworkRecoveryPolicy policy;
+    const auto original = policy.admitConnectionOwner();
+    auto first = policy.onTransportLoss(original, 1000);
+    RDP_ASSERT(first.accepted && first.reconnectNow);
+    RDP_ASSERT_EQ(policy.networkGeneration(), static_cast<uint64_t>(0));
+    RDP_ASSERT(!policy.onTransportLoss(original, 90000).accepted);
+    RDP_ASSERT(!policy.onTransportLoss(first.token, 59999).accepted);
+    auto second = policy.onTransportLoss(first.token, 61000);
+    RDP_ASSERT(second.accepted);
+    auto offline = policy.onNetworkChanged(false, 1);
+    RDP_ASSERT(!policy.onTransportLoss(offline.token, 130000).accepted);
+    policy.retireConnectionOwner();
+    RDP_ASSERT(!policy.isCurrent(second.token));
+    RDP_ASSERT(!policy.onTransportLoss(second.token, 190000).accepted);
+}
+
+RDP_TEST_CASE(rdp_automatic_transport_retry_requires_reusable_trust_and_credentials) {
+    ConnectionConfig cfg;
+    RDP_ASSERT(RdpReconnectCredentialPolicy::canRetryDroppedTransport(cfg));
+    for (auto flag : {&ConnectionConfig::rdpCertificateAllowUnpinnedOnce,
+                      &ConnectionConfig::rdpCertificateAllowTimeAnomalyOnce,
+                      &ConnectionConfig::rdpGatewayCertificateAllowUnpinnedOnce,
+                      &ConnectionConfig::rdpGatewayCertificateAllowTimeAnomalyOnce}) {
+        cfg.*flag = true;
+        RDP_ASSERT(!RdpReconnectCredentialPolicy::canRetryDroppedTransport(cfg));
+        cfg.*flag = false;
+    }
+    cfg.rdpAuthMode = RdpAuthenticationMode::RestrictedAdmin;
+    RDP_ASSERT(!RdpReconnectCredentialPolicy::canRetryDroppedTransport(cfg));
+}
+
+RDP_TEST_CASE(rdp_terminal_transport_cannot_revive_on_network_callback) {
+    RdpNetworkRecoveryPolicy policy;
+    auto previous = policy.admitConnectionOwner();
+    auto active = policy.admitConnectionOwner();
+    RDP_ASSERT(!policy.retireIfCurrent(previous));
+    RDP_ASSERT(policy.isCurrent(active));
+    auto retired = policy.retireIfCurrent(active);
+    RDP_ASSERT(policy.isRetired(retired));
+    RDP_ASSERT(!policy.onNetworkChanged(true, 2).accepted);
+}

@@ -44,7 +44,7 @@ export function resolveRustDeskConnectionStrategy(
   }
   if (value === 'force_relay') {
     return { strategy: 'force_relay', supported: false, code: 'relay_peer_unverified',
-      message: '仅提供 hbbr 的服务器无法验证目标桌面。请通过BackToPC直连对端的 Tailscale 地址。' };
+      message: '仅提供 hbbr 的服务器无法验证目标桌面。请通过当前组网直连对端的组网地址。' };
   }
   if (value !== 'tailnet_peer' && value !== 'direct_ip' && value !== 'auto') {
     return {

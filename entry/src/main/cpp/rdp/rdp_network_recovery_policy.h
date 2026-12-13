@@ -27,11 +27,19 @@ public:
     uint64_t admitConnectionOwner() {
         std::lock_guard<std::mutex> lock(mutex_);
         ownerAdmitted_ = true;
+        lastTransportRetryMs_ = 0;
         return ++token_;
     }
 
     uint64_t retireConnectionOwner() {
         std::lock_guard<std::mutex> lock(mutex_);
+        ownerAdmitted_ = false;
+        return ++token_;
+    }
+
+    uint64_t retireIfCurrent(uint64_t owner) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!ownerAdmitted_ || owner != token_) return 0;
         ownerAdmitted_ = false;
         return ++token_;
     }
@@ -56,6 +64,19 @@ public:
             generation,
             token_,
         };
+    }
+
+    uint64_t ownerToken() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return ownerAdmitted_ ? token_ : 0;
+    }
+
+    RdpNetworkRecoveryAction onTransportLoss(uint64_t owner, int64_t nowMs) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!ownerAdmitted_ || owner != token_ || !networkAvailable_ ||
+            (lastTransportRetryMs_ && nowMs - lastTransportRetryMs_ < 60000)) return {};
+        lastTransportRetryMs_ = nowMs;
+        return {true, true, true, true, networkGeneration_, ++token_, false};
     }
 
     bool isCurrent(uint64_t token, bool requireAvailable = false) const {
@@ -83,6 +104,7 @@ private:
     mutable std::mutex mutex_;
     uint64_t networkGeneration_ = 0;
     uint64_t token_ = 0;
+    int64_t lastTransportRetryMs_ = 0;
     bool ownerAdmitted_ = false;
     bool networkAvailable_ = true;
 };

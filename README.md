@@ -6,7 +6,7 @@
 
 **远程桌面、终端、文件与串流，一个工作台就够。**
 
-1.2.25 在添加 SSH 密钥和 2FA 验证器时支持设置或解锁主密码。
+1.2.30 增加可选 Mac VNC 无损转发，并保留通过当前系统组网连接普通 VNC 服务的入口。
 
 此版本启用 RDP、SSH/SFTP、VNC 和 Moonlight。RustDesk 实现保留在源码中，本发行版已关闭入口及连接适配器。
 
@@ -86,7 +86,7 @@ cd fold-rdp-harmonyos
 ```
 
 > [!NOTE]
-> 本仓库提供折屏远程桌面 1.2.25 的对应源码。使用 DevEco Studio 26、HarmonyOS SDK API 26 和 arm64-v8a。安装 Rust 的 `aarch64-unknown-linux-ohos` 编译目标，配置 SDK 并在 ASCII 路径加载 `scripts/macos_env.sh`。先将 `build-profile.example.json5` 复制为项目根目录的 `build-profile.json5`。制作未签名的构建时，删除示例中的 `app.signingConfigs` 和 `app.products[].signingConfig` 两项。随后运行 `ohpm install --all` 和 `bash scripts/build_opus_ohos.sh arm64-v8a`，随后运行 `RD_FOLD_PC_ONLY=1 hvigorw --mode project -p product=default -p buildMode=release assembleApp --no-daemon`。发布签名由各发行者自行配置。
+> 本仓库提供折屏远程桌面 1.2.30 的对应源码。使用 DevEco Studio 26、HarmonyOS SDK API 26 和 arm64-v8a。安装 Rust 的 `aarch64-unknown-linux-ohos` 编译目标，配置 SDK 并在 ASCII 路径加载 `scripts/macos_env.sh`。先将 `build-profile.example.json5` 复制为项目根目录的 `build-profile.json5`。制作未签名的构建时，删除示例中的 `app.signingConfigs` 和 `app.products[].signingConfig` 两项。随后运行 `ohpm install --all` 和 `bash scripts/build_opus_ohos.sh arm64-v8a`，随后运行 `RD_FOLD_PC_ONLY=1 hvigorw --mode project -p product=default -p buildMode=release assembleApp --no-daemon`。发布签名由各发行者自行配置。
 
 <details>
 <summary><strong>1.2.1 开源免费版</strong></summary>
@@ -146,6 +146,8 @@ cd fold-rdp-harmonyos
 常用命令可编辑、删除并随时调用；广播输入面向需要向多个终端发送相同内容的场景，执行前应确认目标会话。
 
 ### VNC
+
+可选的 [Mac VNC 转发组件](mac_vnc_host/README.md) 通过本机屏幕共享验证 VNC 密码，将实际变化的像素无损压缩。连接时填写 Mac 的组网地址和转发端口并启用 TLS。
 
 **连接已有的 VNC 桌面环境。** 添加主机时配置目标地址、端口、安全策略和可选网关。
 

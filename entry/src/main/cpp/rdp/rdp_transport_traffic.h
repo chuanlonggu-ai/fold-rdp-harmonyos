@@ -106,7 +106,7 @@ inline bool RequireProtectedTarget(rdpContext* context, const std::string& host,
                               DWORD timeout) -> int {
         auto* binding = static_cast<Hook*>(freerdp_get_io_callback_context(ctx));
         if (!binding || !target || binding->protectedHost != target || binding->protectedPort != targetPort) return -1;
-        return fold_mesh_dial(target, static_cast<uint16_t>(targetPort), timeout);
+        return fold_system_vpn_dial(target, static_cast<uint16_t>(targetPort), timeout);
     };
     return freerdp_set_io_callbacks(context, &callbacks) != FALSE;
 }

@@ -313,6 +313,16 @@ export struct VncDiagnosticsHud {
       })
       if ((this.diagnostics.vncUpdateUs ?? -1) >= 0) {
         this.metric({
+          label: '上次更新完成至本帧头',
+          value: (this.diagnostics.vncHeaderWaitMs ?? -1) >= 0 ?
+            (this.diagnostics.vncHeaderWaitMs ?? 0).toString() + ' ms' : '首帧'
+        })
+        this.metric({
+          label: '本帧像素载荷 / CopyRect',
+          value: formatTrafficBytes(this.diagnostics.vncPixelPayloadBytes ?? 0) + ' / ' +
+            (this.diagnostics.vncCopyRects ?? 0).toString() + ' 个'
+        })
+        this.metric({
           label: '本帧收取处理 / 其中 ZRLE',
           value: ((this.diagnostics.vncUpdateUs ?? 0) / 1000).toFixed(1) + ' / ' +
             ((this.diagnostics.vncZrleUs ?? 0) / 1000).toFixed(1) + ' ms'

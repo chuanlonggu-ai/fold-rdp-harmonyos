@@ -3,6 +3,7 @@
 #include "vnc/vnc_rfb_protocol.h"
 #include "vnc/vnc_transport_policy.h"
 #include "vnc/vnc_texture_frame.h"
+#include "vnc/vnc_copy_region.h"
 #include "vnc/vnc_monitor_frames.h"
 
 #include <algorithm>
@@ -168,11 +169,11 @@ RDP_TEST_CASE(vnc_pixel_format_policy_is_bounded_and_wire_exact) {
     RDP_ASSERT_EQ(VncRfbProtocol::effectiveTrueColorDepth("32", "speed", 9000000), 32);
     RDP_ASSERT_EQ(VncRfbProtocol::effectiveTrueColorDepth("16", "quality", 100), 16);
     RDP_ASSERT_EQ(VncRfbProtocol::effectiveTrueColorDepth("8", "balanced", 100), 8);
-    RDP_ASSERT_EQ(VncRfbProtocol::effectiveTrueColorDepth("auto", "speed", 100), 8);
+    RDP_ASSERT_EQ(VncRfbProtocol::effectiveTrueColorDepth("auto", "speed", 100), 16);
     RDP_ASSERT_EQ(VncRfbProtocol::effectiveTrueColorDepth("auto", "speed",
-        9ULL * 1024ULL * 1024ULL), 8);
+        9ULL * 1024ULL * 1024ULL), 16);
     RDP_ASSERT_EQ(VncRfbProtocol::effectiveTrueColorDepth("auto", "balanced",
-        5ULL * 1024ULL * 1024ULL), 8);
+        5ULL * 1024ULL * 1024ULL), 16);
     RDP_ASSERT_EQ(VncRfbProtocol::effectiveTrueColorDepth("auto", "balanced",
         4ULL * 1024ULL * 1024ULL), 32);
     RDP_ASSERT_EQ(VncRfbProtocol::effectiveTrueColorDepth("auto", "balanced",
@@ -299,6 +300,36 @@ RDP_TEST_CASE(vnc_text_input_rejects_malformed_utf8_without_partial_packets) {
         RDP_ASSERT(!VncRfbProtocol::buildTextKeyEvents(text, packet, error));
         RDP_ASSERT(packet.empty());
         RDP_ASSERT(!error.empty());
+    }
+}
+
+RDP_TEST_CASE(vnc_rgb565_raw_tiles_preserve_all_channel_values) {
+    constexpr int edge = 256;
+    std::vector<uint8_t> wire;
+    for (int top = 0; top < edge; top += 64) {
+        for (int left = 0; left < edge; left += 64) {
+            wire.push_back(0);
+            for (int y = top; y < top + 64; ++y) {
+                for (int x = left; x < left + 64; ++x) {
+                    wire.push_back(static_cast<uint8_t>(x));
+                    wire.push_back(static_cast<uint8_t>(y));
+                }
+            }
+        }
+    }
+    std::vector<uint8_t> rgba, bgra(edge * edge * 4);
+    std::string error;
+    const auto format = rgb565Format();
+    RDP_ASSERT(VncRfbProtocol::decodeZrleTiles(format, edge, edge, wire.data(), wire.size(), rgba, error));
+    RDP_ASSERT(VncRfbProtocol::decodeZrleTilesToBgra(format, edge, edge, wire.data(), wire.size(),
+        bgra.data(), bgra.size(), edge * 4, error));
+    for (unsigned v = 0; v < edge * edge; ++v) {
+        const auto* rgb = &rgba[v * 4];
+        const auto* bgr = &bgra[v * 4];
+        RDP_ASSERT(rgb[0] == (v >> 11) * 255 / 31 && rgb[0] == bgr[2]);
+        RDP_ASSERT(rgb[1] == ((v >> 5) & 63) * 255 / 63 && rgb[1] == bgr[1]);
+        RDP_ASSERT(rgb[2] == (v & 31) * 255 / 31 && rgb[2] == bgr[0]);
+        RDP_ASSERT(rgb[3] == 255 && bgr[3] == 255);
     }
 }
 
@@ -582,6 +613,25 @@ RDP_TEST_CASE(vnc_zrle_connection_stream_is_persistent_bounded_and_flush_checked
         bomb.data(), bomb.size(), 128, output, error));
 }
 
+RDP_TEST_CASE(vnc_zrle_reserves_for_payload_and_accepts_an_exact_chunk_limit) {
+    z_stream compressor {};
+    RDP_ASSERT_EQ(deflateInit(&compressor, Z_DEFAULT_COMPRESSION), Z_OK);
+    const std::vector<uint8_t> small(8, 4);
+    const std::vector<uint8_t> exact(64 * 1024, 11);
+    const auto first = deflateSyncFlush(compressor, small);
+    const auto second = deflateSyncFlush(compressor, exact);
+    deflateEnd(&compressor);
+
+    VncRfbProtocol::ZrleInflater inflater;
+    std::vector<uint8_t> output;
+    std::string error;
+    RDP_ASSERT(inflater.inflateChunk(first.data(), first.size(), 64U << 20, output, error));
+    RDP_ASSERT(output == small);
+    RDP_ASSERT(output.capacity() < 64 * 1024);
+    RDP_ASSERT(inflater.inflateChunk(second.data(), second.size(), exact.size(), output, error));
+    RDP_ASSERT(output == exact);
+}
+
 RDP_TEST_CASE(vnc_zrle_decompressed_bound_is_finite_for_large_rectangles) {
     const VncRfbProtocol::PixelFormat format = rgba8888Format();
     size_t bound = 0;
@@ -834,4 +884,99 @@ RDP_TEST_CASE(vnc_screen_receipts_ignore_retired_selections_and_hidden_windows) 
     RDP_ASSERT(state.select(right, active));
     state.record(old, true);
     RDP_ASSERT(!state.ready(400, 100));
+}
+
+RDP_TEST_CASE(vnc_scoped_copy_needs_current_contiguous_source_pixels) {
+    VncCopyRegion cache;
+    const VncMonitorRegion region{300, 200, 71, 10, 139, 67};
+    cache.select(region, 1);
+    cache.mark(96, 8, 80, 69);
+    cache.mark(177, 10, 33, 67);
+    cache.mark(60, 10, 36, 67);
+    RDP_ASSERT(!cache.complete());
+    RDP_ASSERT(!cache.containsPixels(175, 60, 3, 1));
+    RDP_ASSERT(cache.containsPixels(96, 10, 80, 67));
+    cache.mark(176, 10, 1, 67);
+    RDP_ASSERT(cache.complete() && cache.containsPixels(71, 10, 139, 67));
+    RDP_ASSERT(!cache.containsPixels(70, 10, 139, 67));
+    cache.select(region, 2); // Same geometry after unlock or refresh.
+    RDP_ASSERT(!cache.containsPixels(71, 10, 1, 1));
+    cache.select({}, 3);
+    RDP_ASSERT(!cache.overlaps(71, 10, 139, 67));
+}
+
+RDP_TEST_CASE(vnc_sparse_updates_clip_each_monitor_and_rebuild_a_changed_texture) {
+    std::vector<uint8_t> pixels(64 * 24 * 4);
+    VideoFrame src, crop, upload;
+    src.width = 64; src.height = 24; src.stride = 256;
+    src.data = pixels.data(); src.size = pixels.size();
+    const VncMonitorRegion screen{64, 24, 16, 0, 32, 24};
+    VncMainMonitorFrame monitor;
+    VncTextureFrame texture;
+    RDP_ASSERT(monitor.prepare(src, screen, crop));
+    RDP_ASSERT(texture.prepare(crop, 1, upload));
+    RawFrameDamage changes;
+    changes.add({0, 5, 1, 1});
+    changes.add({63, 5, 1, 1});
+    src.rawDamage = &changes;
+    src.dirtyX = 0; src.dirtyY = 5; src.dirtyWidth = 64; src.dirtyHeight = 1;
+    RDP_ASSERT(!monitor.prepare(src, screen, crop));
+    changes.add({15, 5, 3, 1});
+    changes.add({45, 5, 4, 1});
+    RDP_ASSERT(monitor.prepare(src, screen, crop));
+    RDP_ASSERT(texture.prepare(crop, 1, upload));
+    RDP_ASSERT(upload.rawDamage && upload.rawDamage->size() == 2);
+    int total = 0;
+    for (auto r : *upload.rawDamage) {
+        RDP_ASSERT(r.inside(32, 24));
+        total += r.area();
+    }
+    RDP_ASSERT_EQ(total, 5);
+    RDP_ASSERT(texture.prepare(crop, 2, upload));
+    RDP_ASSERT(!upload.rawDamage && upload.dirtyX < 0);
+    RDP_ASSERT(texture.prepare(crop, 2, upload, 16, 12));
+    RDP_ASSERT(!upload.rawDamage);
+}
+
+RDP_TEST_CASE(vnc_fragmented_damage_remains_bounded_and_covers_every_pixel) {
+    RawFrameDamage damage;
+    for (int i = 0; i < 70; ++i) damage.add({i * 7, i * 3, 1, 1});
+    RDP_ASSERT(damage.size() <= 16);
+    for (int i = 0; i < 70; ++i) {
+        const RawDamageRect pixel{i * 7, i * 3, 1, 1};
+        bool covered = false;
+        for (auto region : damage) {
+            auto hit = region.intersection(pixel);
+            if (hit.w == 1 && hit.h == 1) covered = true;
+        }
+        RDP_ASSERT(covered);
+    }
+}
+
+RDP_TEST_CASE(vnc_inflate_reuses_scratch_without_exposing_a_previous_rectangle) {
+    z_stream compressor{};
+    RDP_ASSERT_EQ(deflateInit(&compressor, Z_BEST_SPEED), Z_OK);
+    const std::vector<uint8_t> large(1U<<20, 47), shortTile(4, 19);
+    const auto first = deflateSyncFlush(compressor, large);
+    const auto second = deflateSyncFlush(compressor, shortTile);
+    const auto third = deflateSyncFlush(compressor, large);
+    deflateEnd(&compressor);
+
+    std::vector<uint8_t> scratch;
+    size_t used = 0;
+    std::string error;
+    VncRfbProtocol::ZrleInflater stream;
+    RDP_ASSERT(stream.inflateInto(first.data(), first.size(), large.size(), scratch, used, error));
+    RDP_ASSERT_EQ(used, large.size());
+    RDP_ASSERT(std::equal(large.begin(), large.end(), scratch.begin()));
+    auto* address = scratch.data();
+    RDP_ASSERT(stream.inflateInto(second.data(), second.size(), shortTile.size(), scratch, used, error));
+    RDP_ASSERT_EQ(used, shortTile.size());
+    RDP_ASSERT(std::equal(shortTile.begin(), shortTile.end(), scratch.begin()));
+    RDP_ASSERT_EQ(address, scratch.data());
+    RDP_ASSERT_EQ(scratch.size(), large.size());
+    // There is space left over from the first rectangle, but this rectangle's
+    // declared bound must still apply, including when it is one byte too short.
+    RDP_ASSERT(!stream.inflateInto(third.data(), third.size(), large.size()-1, scratch, used, error));
+    RDP_ASSERT_EQ(used, size_t{0});
 }

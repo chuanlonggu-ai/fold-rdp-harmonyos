@@ -239,6 +239,11 @@ int VncRfbEngine::start() {
     if (worker_.joinable()) return -16;
     stopRequested_.store(false, std::memory_order_release);
     lastFramebufferRequestAtMs_.store(0, std::memory_order_release);
+    lastPointerMotionMs_.store(0);
+    slowCaptureUntilMs_.store(0);
+    lastVisualInputMs_.store(0);
+    updateHeaderMs_.store(0);
+    lastCompleteUpdateMs_.store(0);
     // Publish CONNECTING before creating the worker.  The ArkTS session
     // waiter polls getConnectionState immediately after NAPI connect returns;
     // exposing the default DISCONNECTED state during this scheduling window
@@ -470,7 +475,7 @@ void VncRfbEngine::run() {
     transportConfig.port = config_.port;
     transportConfig.serverName = config_.vncServerName;
     transportConfig.tls = config_.vncTls;
-    transportConfig.systemVpn = config_.vncSecurityPolicy == "system_vpn";
+    transportConfig.systemVpn = config_.vncSecurityPolicy != "backtopc";
     transportConfig.connectTimeoutMs = config_.vncConnectTimeoutMs;
     transportConfig.websocketPath = config_.vncGatewayPath.empty() ? "/vnc" : config_.vncGatewayPath;
     transportConfig.repeaterMode = config_.vncRepeaterMode;
@@ -538,7 +543,7 @@ void VncRfbEngine::run() {
         return;
     }
     VNC_DIAG_INFO("[VNC-DIAG] initial framebuffer update request sent incremental=0 bytes=10");
-    if (!receiveLoop(error) && !stopRequested_.load(std::memory_order_acquire) &&
+    if (!receiveWithCaptureClock(error) && !stopRequested_.load(std::memory_order_acquire) &&
         !networkGenerationInvalidated()) {
         setState(ConnectionState::ERROR, "VNC 会话已结束: " + error);
     }
@@ -776,55 +781,167 @@ bool VncRfbEngine::sendPixelFormatAndEncodings(std::string& error) {
     return writeBytes(encodings.data(), encodings.size(), error);
 }
 
-bool VncRfbEngine::sendFramebufferUpdateRequest(bool incremental, std::string& error,
-                                                bool* pipelined, bool orderedFull) {
-    // A rectangle awaiting decode must not wait for the next request's deadline.
-    // If early or another caller is changing regions, the receive loop will send
-    // the paced request after delivering the current frame.
-    std::unique_lock<std::mutex> requestLock(framebufferRequestMutex_, std::defer_lock);
-    if (pipelined) {
-        *pipelined = false;
-        if (!requestLock.try_lock()) return true;
-    } else {
-        requestLock.lock();
+void VncRfbEngine::setRequestFps(int fps) {
+    {
+        std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+        requestFps_.store(fps, std::memory_order_relaxed);
     }
-    if (pipelined && (needsFullRegion_ || !requestRegion_.valid() ||
-        (config_.vncMonitorRegions && requestRegion_.w == 1 && requestRegion_.h == 1) ||
-        monitorSwitchInputBlocked())) return true;
-    while (incremental && !needsFullRegion_ && !pendingRequests_ && requestRegion_.valid()) {
-        const uint64_t intervalMs = VncRfbProtocol::framebufferRequestIntervalMs(
-            requestFps_.load(std::memory_order_relaxed));
-        const uint64_t lastRequest = lastFramebufferRequestAtMs_.load(std::memory_order_acquire);
-        const uint64_t now = nowMs();
-        if (!lastRequest || now >= lastRequest + intervalMs) break;
-        if (pipelined) return true;
-        requestWake_.wait_for(requestLock, std::chrono::milliseconds(lastRequest + intervalMs - now), [&] {
-            return stopRequested_.load(std::memory_order_acquire) || needsFullRegion_ || !requestRegion_.valid();
-        });
-        if (stopRequested_.load(std::memory_order_acquire)) {
-            error = "VNC frame request cancelled";
-            return false;
-        }
-        if (needsFullRegion_) break;
+    requestWake_.notify_all();
+}
+
+uint64_t VncRfbEngine::captureDeadlineMs() const {
+    // A dialog or another window can change far from the pointer. Resume the
+    // whole selected screen immediately after a focus reply; applying the
+    // background budget again delays those changes for an extra capture cycle.
+    if (lastCaptureWasPointer_ && !pendingRequests_) return 0;
+    auto due = lastFramebufferRequestAtMs_.load(std::memory_order_relaxed) +
+        VncRfbProtocol::framebufferRequestIntervalMs(requestFps_.load(std::memory_order_relaxed));
+    const auto now = nowMs();
+    const auto input = std::max(lastVisualInputMs_.load(std::memory_order_relaxed),
+                                lastPointerMotionMs_.load(std::memory_order_relaxed));
+    if (!transport_.hasCaptureRelay() && input && now >= input && now - input < 2400 && now < slowCaptureUntilMs_.load() &&
+        recentCaptureCostMs_ > 0) {
+        // Leave roughly one service interval free for input on a saturated
+        // serial server. The button + area packet bypasses this background
+        // budget. Limit the tradeoff to the active interaction window.
+        const auto interval = std::clamp(2 * recentCaptureCostMs_, 65, 140);
+        due = std::max(due, lastRegularCaptureMs_ + static_cast<uint64_t>(interval));
     }
+    return due;
+}
+
+bool VncRfbEngine::writeCaptureLocked(bool incremental, std::string& error) {
     const auto r = requestRegion_;
-    if (!r.valid()) return true; // Hidden window.
-    if (pendingRequests_ && !needsFullRegion_ && !orderedFull && (incremental || pendingFull_)) {
-        // A UI callback may have requested this screen while the preceding
-        // frame was decoding. Do not add another capture behind that request.
-        if (pipelined) *pipelined = true;
-        return true;
-    }
-    if (needsFullRegion_) incremental = false;
-    const auto request = VncRfbProtocol::buildFramebufferUpdateRequest(incremental, r.w, r.h, r.x, r.y);
-    if (!writeBytes(request.data(), request.size(), error)) return false;
+    const auto packet = VncRfbProtocol::buildFramebufferUpdateRequest(incremental, r.w, r.h, r.x, r.y);
+    if (!writeBytes(packet.data(), packet.size(), error)) return false;
+    lastCaptureWasPointer_ = false;
+    lastRegularCaptureMs_ = nowMs();
     ++requestSerial_;
     ++pendingRequests_;
     pendingFull_ = !incremental;
     needsFullRegion_ = false;
-    lastFramebufferRequestAtMs_.store(nowMs(), std::memory_order_release);
+    captureArmed_ = false;
+    lastFramebufferRequestAtMs_.store(nowMs(), std::memory_order_relaxed);
+    requestWake_.notify_all();
+    return true;
+}
+
+bool VncRfbEngine::sendFramebufferUpdateRequest(bool incremental, std::string& error,
+                                                bool* pipelined, bool orderedFull) {
+    if (pipelined) *pipelined = false;
+    std::unique_lock<std::mutex> lock(framebufferRequestMutex_);
+    if (!requestRegion_.valid()) return true;
+    const bool probe = config_.vncMonitorRegions && requestRegion_.w == 1 && requestRegion_.h == 1;
+    if (pipelined && (probe || needsFullRegion_ || monitorSwitchInputBlocked())) return true;
+    if (needsFullRegion_) incremental = false;
+    if (pendingRequests_ && !orderedFull && !needsFullRegion_ && (incremental || pendingFull_)) {
+        if (pipelined) *pipelined = true;
+        return true;
+    }
+    if (incremental && nowMs() < captureDeadlineMs()) {
+        if (clockRunning_ && !probe && !monitorSwitchInputBlocked()) {
+            armedRevision_ = regionRevision_;
+            armedSerial_ = requestSerial_;
+            captureArmed_ = true;
+            requestWake_.notify_all();
+            if (pipelined) *pipelined = true;
+            return true;
+        }
+        // Discovery, ordered monitor handoffs and synchronous test streams.
+        if (pipelined) return true;
+        const uint64_t serial = requestSerial_;
+        while (serial == requestSerial_ && !needsFullRegion_ && requestRegion_.valid()) {
+            const auto now = nowMs(), due = captureDeadlineMs();
+            if (stopRequested_.load()) { error = "VNC frame request cancelled"; return false; }
+            if (now >= due) break;
+            requestWake_.wait_for(lock, std::chrono::milliseconds(due - now));
+        }
+        if (serial != requestSerial_ || !requestRegion_.valid()) return true;
+    }
+    if (!writeCaptureLocked(incremental && !needsFullRegion_, error)) return false;
     if (pipelined) *pipelined = true;
     return true;
+}
+
+void VncRfbEngine::runCaptureClock() {
+    std::unique_lock<std::mutex> lock(framebufferRequestMutex_);
+    auto observedBytes = transport_.receivedBytes();
+    auto lastProgress = nowMs();
+    auto lastSample = lastProgress;
+    bool reported = false;
+    while (clockRunning_ && !stopRequested_.load()) {
+        const auto sample = nowMs();
+        if (sample - lastSample >= 500) {
+            lastSample = sample;
+            const auto bytes = transport_.receivedBytes();
+            const auto header = updateHeaderMs_.load();
+            const auto complete = lastCompleteUpdateMs_.load();
+            const bool expected = header || (complete && lastVisualInputMs_.load() > complete);
+            if (!expected || bytes != observedBytes) {
+                observedBytes = bytes;
+                lastProgress = sample;
+                reported = false;
+            } else if (!reported && sample - lastProgress >= 2000) {
+                VNC_DIAG_WARN("[VNC-PROGRESS] request=%{public}llu revision=%{public}llu inUpdate=%{public}d headerMs=%{public}llu completeMs=%{public}llu received=%{public}llu waitMs=%{public}llu",
+                    static_cast<unsigned long long>(requestSerial_), static_cast<unsigned long long>(regionRevision_),
+                    header != 0, static_cast<unsigned long long>(header), static_cast<unsigned long long>(complete),
+                    static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(sample - lastProgress));
+                reported = true;
+            }
+        }
+        if (!captureArmed_) {
+            requestWake_.wait_for(lock, std::chrono::milliseconds(500));
+            continue;
+        }
+        if (armedRevision_ != regionRevision_ || armedSerial_ != requestSerial_ ||
+            !requestRegion_.valid() || needsFullRegion_ || pendingRequests_ || monitorSwitchInputBlocked()) {
+            captureArmed_ = false;
+            continue;
+        }
+        const auto now = nowMs(), due = captureDeadlineMs();
+        if (now < due) {
+            requestWake_.wait_for(lock, std::chrono::milliseconds(due - now));
+            continue;
+        }
+        std::string error;
+        if (!writeCaptureLocked(true, error)) {
+            // A write can have sent a partial packet. Wake the reader, which
+            // owns teardown and publishes the terminal connection state.
+            transport_.interrupt();
+            return;
+        }
+    }
+}
+
+bool VncRfbEngine::receiveWithCaptureClock(std::string& error) {
+    {
+        std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+        clockRunning_ = true;
+        captureArmed_ = false;
+    }
+    std::thread clock;
+    try {
+        clock = std::thread(&VncRfbEngine::runCaptureClock, this);
+    } catch (const std::system_error&) {
+        std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+        clockRunning_ = false;
+        error = "VNC capture worker unavailable";
+        return false;
+    }
+    struct JoinClock {
+        VncRfbEngine& engine;
+        std::thread& thread;
+        ~JoinClock() {
+            engine.transport_.interrupt();
+            {
+                std::lock_guard<std::mutex> lock(engine.framebufferRequestMutex_);
+                engine.clockRunning_ = false;
+            }
+            engine.requestWake_.notify_all();
+            thread.join();
+        }
+    } join{*this, clock};
+    return receiveLoop(error);
 }
 
 bool VncRfbEngine::receiveLoop(std::string& error) {
@@ -832,12 +949,13 @@ bool VncRfbEngine::receiveLoop(std::string& error) {
     bool retriedBootstrap = false;
     unsigned unansweredProbes = 0;
     auto lastUpdate = nowMs();
+    uint64_t lastInputRepairMs = 0;
     uint64_t probeRegionRevision = 0;
     while (!stopRequested_.load(std::memory_order_acquire)) {
         uint8_t type = 0;
         // 首帧仍等待 firstFrameTimeoutMs；后续消息等待独立的空闲超时，
         // 避免服务器动画间隙停顿导致客户端长时间阻塞。
-        int timeout = firstMessage ? config_.vncFirstFrameTimeoutMs : idleTimeoutMs_;
+        int timeout = firstMessage ? config_.vncFirstFrameTimeoutMs : std::min(idleTimeoutMs_, 1000);
         if (awaitingCoalescedReply_) timeout = std::min(timeout, 80);
         uint64_t serialBeforeRead;
         {
@@ -875,6 +993,17 @@ bool VncRfbEngine::receiveLoop(std::string& error) {
                             error = "VNC peer did not confirm the monitor switch";
                             return false;
                         }
+                        continue;
+                    }
+                    const auto now = nowMs();
+                    // A click on a static page is legal. Resynchronise only once
+                    // for an outstanding input at a complete message boundary.
+                    if (!firstMessage && !unansweredProbes && !pendingFull_ &&
+                        lastVisualInputMs_.load() > lastUpdate && now - lastUpdate >= 2000 &&
+                        now - lastInputRepairMs >= 8000 && r.w > 1 && r.h > 1) {
+                        if (!writeCaptureLocked(false, error)) return false;
+                        lastInputRepairMs = now;
+                        lastUpdate = now;
                         continue;
                     }
                     const uint64_t grace = unansweredProbes == 1 ? idleTimeoutMs_ : 3ULL * idleTimeoutMs_;
@@ -921,7 +1050,34 @@ bool VncRfbEngine::receiveLoop(std::string& error) {
         }
         if (type == 0) {
             bool requestPipelined = false;
-            if (!receiveFramebufferUpdate(requestPipelined, error)) return false;
+            const auto headerTime = nowMs();
+            const auto initialBytes = transport_.receivedBytes();
+            uint64_t requestedAt;
+            {
+                std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+                requestedAt = lastCaptureWasPointer_ ? 0 : lastRegularCaptureMs_;
+            }
+            updateHeaderMs_.store(headerTime);
+            if (!receiveFramebufferUpdate(requestPipelined, error)) {
+                if (isTimeout(error)) error = "E-VNC-FRAME-INCOMPLETE: timed out inside framebuffer update";
+                return false;
+            }
+            const auto completeTime = nowMs();
+            if (completeTime - headerTime >= 1000) {
+                VNC_DIAG_WARN("[VNC-PROGRESS] complete headerMs=%{public}llu completedMs=%{public}llu readBytes=%{public}llu zrleUs=%{public}lld",
+                    static_cast<unsigned long long>(headerTime), static_cast<unsigned long long>(completeTime),
+                    static_cast<unsigned long long>(transport_.receivedBytes() - initialBytes),
+                    static_cast<long long>(updateZrleDecodeUs_));
+            }
+            if (updatePixelBytes_ >= 8192 && requestedAt && completeTime - requestedAt >= 40 &&
+                completeTime - requestedAt < 500) {
+                std::lock_guard<std::mutex> lock(framebufferRequestMutex_);
+                const auto cost = static_cast<int>(completeTime - requestedAt);
+                recentCaptureCostMs_ = recentCaptureCostMs_ ? (recentCaptureCostMs_ + cost) / 2 : cost;
+                slowCaptureUntilMs_.store(completeTime + 1200, std::memory_order_relaxed);
+            }
+            lastCompleteUpdateMs_.store(completeTime);
+            updateHeaderMs_.store(0);
             unansweredProbes = 0;
             lastUpdate = nowMs();
             {
@@ -950,6 +1106,8 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
     requestPipelined = false;
     updateStart_ = std::chrono::steady_clock::now();
     updateZrleDecodeUs_ = 0;
+    updatePixelBytes_ = 0;
+    updateCopyRects_ = 0;
     uint8_t updateHeader[3];
     if (!readBytes(updateHeader, sizeof(updateHeader), ioTimeoutMs_, error)) return false;
     const uint16_t count = static_cast<uint16_t>(updateHeader[1] << 8 | updateHeader[2]);
@@ -974,6 +1132,13 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
                     "[VNC-DIAG] framebuffer update count=%{public}llu rectangles=%{public}u",
                     static_cast<unsigned long long>(diagFramebufferUpdates_), count);
     }
+    // On a busy link a prefetched frame can sit ahead of the next button
+    // event on a server that processes RFB requests serially.
+    const auto receivedAt = nowMs();
+    const auto lastInput = std::max(lastVisualInputMs_.load(std::memory_order_relaxed),
+                                    lastPointerMotionMs_.load(std::memory_order_relaxed));
+    const bool prefetch = transport_.hasCaptureRelay() || receivedAt >= slowCaptureUntilMs_.load(std::memory_order_relaxed) ||
+        lastInput == 0 || (receivedAt >= lastInput && receivedAt - lastInput > 2400);
     bool dirty = false;
     bool fullFrame = false;
     bool hasPixelFrame = false;
@@ -1034,7 +1199,11 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
         }
         if (geometryReported) syncCopyRegion();
         if (encoding == VncRfbProtocol::kRawEncoding) {
+            if (prefetch && !requestPipelined && !geometryReported && !copyRepairRequests_ && !missingSource &&
+                validRectangle(x, y, width, height) && static_cast<int64_t>(width) * height >= 8192 &&
+                !sendFramebufferUpdateRequest(true, error, &requestPipelined)) return false;
             if (!receiveRawRectangle(x, y, width, height, error)) return rejectUpdate(3, encoding);
+            updatePixelBytes_ += static_cast<int64_t>(width) * height * (serverPixelFormat_.bitsPerPixel / 8);
             hasPixelFrame = true;
             markDirty(x, y, width, height, false);
             if (frameEncoding != VncRfbProtocol::kZrleEncoding) {
@@ -1042,6 +1211,13 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
             }
         } else if (encoding == VncRfbProtocol::kCopyRectEncoding) {
             if (!receiveCopyRectangle(x, y, width, height, missingSource, error)) return rejectUpdate(3, encoding);
+            ++updateCopyRects_;
+            // Scroll updates often start with a move and finish with a new
+            // strip. Start the existing paced capture while that strip arrives.
+            if (prefetch && index + 1 < count && !requestPipelined && !missingSource && !geometryReported &&
+                !copyRepairRequests_ && !copyRectDisabled_ &&
+                (!config_.vncMonitorRegions || copyRegion_.overlaps(x, y, width, height)) &&
+                !sendFramebufferUpdateRequest(true, error, &requestPipelined)) return false;
             hasPixelFrame = true;
             markDirty(x, y, width, height, false);
             if (frameEncoding < 0) {
@@ -1049,7 +1225,7 @@ bool VncRfbEngine::receiveFramebufferUpdate(bool& requestPipelined,
             }
         } else if (encoding == VncRfbProtocol::kZrleEncoding) {
             if (!receiveZrleRectangle(x, y, width, height,
-                                      !requestPipelined && !missingSource && !copyRepairRequests_ && !geometryReported,
+                                      prefetch && !requestPipelined && !missingSource && !copyRepairRequests_ && !geometryReported,
                                       requestPipelined, error)) return rejectUpdate(3, encoding);
             hasPixelFrame = true;
             markDirty(x, y, width, height, false);
@@ -1329,6 +1505,7 @@ bool VncRfbEngine::receiveZrleRectangle(int x, int y, int width, int height,
 #if VNC_DIAGNOSTICS_ENABLED
     const uint64_t zrleReadMs = nowMs();
 #endif
+    updatePixelBytes_ += compressedLength;
     const auto decodeStart = std::chrono::steady_clock::now();
     size_t decodedSize = 0;
     if (!zrleInflater_.inflateInto(zrleCompressedBuffer_.data(),
@@ -1554,6 +1731,11 @@ void VncRfbEngine::emitFrame(int dirtyX, int dirtyY, int dirtyWidth, int dirtyHe
     frame.vncUpdateUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - updateStart_).count();
     frame.vncZrleDecodeUs = updateZrleDecodeUs_;
+    frame.vncPixelPayloadBytes = updatePixelBytes_;
+    frame.vncCopyRects = updateCopyRects_;
+    const auto header = updateHeaderMs_.load();
+    const auto previous = lastCompleteUpdateMs_.load();
+    frame.vncHeaderWaitMs = previous && header >= previous ? static_cast<int64_t>(header - previous) : -1;
     frame.dirtyX = dirtyX;
     frame.dirtyY = dirtyY;
     frame.dirtyWidth = dirtyWidth;
@@ -1641,13 +1823,24 @@ void VncRfbEngine::sendKey(uint32_t keyCode, bool pressed) {
     std::string error;
     if (!writeBytes(packet, sizeof(packet), error)) {
         VNC_DIAG_WARN("[VNC-DIAG] RFB KeyEvent write failed: %{public}s", error.c_str());
+    } else if (pressed) {
+        lastVisualInputMs_.store(nowMs());
     }
 }
 
 void VncRfbEngine::sendMouse(int x, int y, MouseButton button, bool pressed) {
     if (config_.vncViewOnly || state() != ConnectionState::CONNECTED ||
         monitorSwitchInputBlocked()) return;
-    std::lock_guard<std::mutex> lock(inputMutex_);
+    const auto now = nowMs();
+    std::unique_lock<std::mutex> captureLock(framebufferRequestMutex_, std::defer_lock);
+    std::unique_lock<std::mutex> inputLock(inputMutex_, std::defer_lock);
+    const bool relay = transport_.hasCaptureRelay();
+    if (static_cast<int>(button) >= 0 && pressed &&
+        (relay || now < slowCaptureUntilMs_.load(std::memory_order_relaxed))) {
+        std::lock(captureLock, inputLock);
+    } else {
+        inputLock.lock();
+    }
     x = std::max(0, std::min(x, std::max(0, framebufferWidth_ - 1)));
     y = std::max(0, std::min(y, std::max(0, framebufferHeight_ - 1)));
     if (static_cast<int>(button) >= 0) {
@@ -1662,8 +1855,43 @@ void VncRfbEngine::sendMouse(int x, int y, MouseButton button, bool pressed) {
                                static_cast<uint8_t>(x >> 8), static_cast<uint8_t>(x),
                                static_cast<uint8_t>(y >> 8), static_cast<uint8_t>(y)};
     std::string error;
+    if (captureLock.owns_lock()) {
+        const auto r = requestRegion_;
+        if (clockRunning_ && !needsFullRegion_ && !pendingFull_ && pendingRequests_ <= 1 &&
+            !lastCaptureWasPointer_ && now - lastPointerRequestMs_ >= 150 &&
+            !monitorSwitchInputBlocked() && r.valid() && x >= r.x && x < r.x + r.w &&
+            y >= r.y && y < r.y + r.h && (r.w > 384 || r.h > 128)) {
+            const int w = std::min(r.w, 384), h = std::min(r.h, 128);
+            const int left = std::clamp(x - w / 2, r.x, r.x + r.w - w);
+            const int top = std::clamp(y - h / 2, r.y, r.y + r.h - h);
+            // The local capture relay reads input independently of the encoder.
+            // Request damage across the selected monitor after the button so
+            // menus and windows away from the pointer are eligible immediately.
+            auto interaction = relay
+                ? VncRfbProtocol::buildFramebufferUpdateRequest(true, r.w, r.h, r.x, r.y)
+                : VncRfbProtocol::buildFramebufferUpdateRequest(false, w, h, left, top);
+            interaction.insert(interaction.begin(), packet, packet + sizeof(packet));
+            if (!writeBytes(interaction.data(), interaction.size(), error)) {
+                transport_.interrupt(); // A prefix of either RFB message may have been sent.
+                return;
+            }
+            ++requestSerial_;
+            ++pendingRequests_;
+            captureArmed_ = false;
+            lastCaptureWasPointer_ = true;
+            lastPointerRequestMs_ = now;
+            lastFramebufferRequestAtMs_.store(now, std::memory_order_relaxed);
+            lastVisualInputMs_.store(now);
+            requestWake_.notify_all();
+            return;
+        }
+    }
     if (!writeBytes(packet, sizeof(packet), error)) {
         VNC_DIAG_WARN("[VNC-DIAG] RFB PointerEvent write failed: %{public}s", error.c_str());
+    } else if (pressed || buttonMask_) {
+        lastVisualInputMs_.store(nowMs());
+    } else if (static_cast<int>(button) < 0) {
+        lastPointerMotionMs_.store(nowMs(), std::memory_order_relaxed);
     }
 }
 
@@ -1679,6 +1907,8 @@ void VncRfbEngine::sendMouseWheel(int x, int y, int delta) {
     std::string error;
     if (!packets.empty() && !writeBytes(packets.data(), packets.size(), error)) {
         VNC_DIAG_WARN("[VNC-DIAG] RFB wheel burst write failed: %{public}s", error.c_str());
+    } else if (!packets.empty()) {
+        lastVisualInputMs_.store(nowMs());
     }
 }
 
@@ -1699,7 +1929,10 @@ bool VncRfbEngine::sendTextAccepted(const std::string& text) {
         return false;
     }
     if (!packet.empty()) {
-        if (writeBytes(packet.data(), packet.size(), error)) return true;
+        if (writeBytes(packet.data(), packet.size(), error)) {
+            lastVisualInputMs_.store(nowMs());
+            return true;
+        }
         // A failed TCP write may have delivered a prefix. Never replay on this transport.
         orderedInputFault_.store(true);
     }
@@ -1718,7 +1951,10 @@ bool VncRfbEngine::sendKeyEvents(const std::vector<RemoteKeyEvent>& events) {
         packet.insert(packet.end(), key, key + 8);
     }
     std::string error;
-    if (writeBytes(packet.data(), packet.size(), error)) return true;
+    if (writeBytes(packet.data(), packet.size(), error)) {
+        lastVisualInputMs_.store(nowMs());
+        return true;
+    }
     orderedInputFault_.store(true); return false;
 }
 

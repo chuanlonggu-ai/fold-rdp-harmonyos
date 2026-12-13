@@ -37,7 +37,9 @@ export default function rdpSessionSidebarPolicyTest(): void {
       expect(healthy.transport).assertEqual('GFX');
       expect(healthy.frameAge).assertEqual('48 ms');
       const stalled = rdpSessionPerformanceSummary(0, 3200, 2500, false);
-      expect(stalled.status).assertEqual('画面停滞');
+      expect(stalled.status).assertEqual('等待远端更新');
+      expect(rdpSessionPerformanceSummary(0, 51106, 0, true, 1, 51000).status).assertEqual('连接中断');
+      expect(rdpSessionPerformanceSummary(0, 5000, 0, true, 0, 5000).status).assertEqual('连接无响应');
       expect(stalled.transport).assertEqual('GDI');
       const failed = rdpSessionPerformanceSummary(-3, 10, 100, true);
       expect(failed.status).assertEqual('恢复中');

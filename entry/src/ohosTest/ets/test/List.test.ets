@@ -128,33 +128,35 @@ function registerFocusedRepairSuite(scope: string): number {
   } else if (scope === 'RemoteSessionTopBarPolicy') {
     remoteSessionTopBarPolicyTest();
   } else if (scope === 'MoonlightDomainPolicy') {
-    moonlightModelsTest();
-    moonlightRecordTest();
-    moonlightRecordPolicyTest();
-    moonlightCapabilityPolicyTest();
-    moonlightSettingsPolicyTest();
-    moonlightRecordConflictPolicyTest();
-    moonlightSessionStateTest();
-    moonlightStoragePolicyTest();
-    moonlightCloudTableAdapterTest();
-    moonlightRepositoryTest();
-    moonlightAppCacheServiceTest();
-    moonlightSensitiveTransferPolicyTest();
-    moonlightCloudSyncSelectionPolicyTest();
-    moonlightCloudSyncServiceTest();
-    moonlightDataLifecycleBarrierTest();
-    moonlightDeletionPolicyTest();
-    moonlightCloudDeletionPolicyTest();
-    moonlightDeletionCommandServiceTest();
-    moonlightSettingsLocalServiceTest();
-    moonlightLocalHostServiceTest();
-    moonlightCloudStatusPolicyTest();
-    moonlightBackupPolicyTest();
-    moonlightReconnectPolicyTest();
-    moonlightRuntimeContextFactoryTest();
-    remoteSessionServiceLeasePolicyTest();
-    moonlightNetworkHandlePolicyTest();
-    moonlightLanDiscoveryServiceTest();
+    describe(scope, (): void => {
+      moonlightModelsTest();
+      moonlightRecordTest();
+      moonlightRecordPolicyTest();
+      moonlightCapabilityPolicyTest();
+      moonlightSettingsPolicyTest();
+      moonlightRecordConflictPolicyTest();
+      moonlightSessionStateTest();
+      moonlightStoragePolicyTest();
+      moonlightCloudTableAdapterTest();
+      moonlightRepositoryTest();
+      moonlightAppCacheServiceTest();
+      moonlightSensitiveTransferPolicyTest();
+      moonlightCloudSyncSelectionPolicyTest();
+      moonlightCloudSyncServiceTest();
+      moonlightDataLifecycleBarrierTest();
+      moonlightDeletionPolicyTest();
+      moonlightCloudDeletionPolicyTest();
+      moonlightDeletionCommandServiceTest();
+      moonlightSettingsLocalServiceTest();
+      moonlightLocalHostServiceTest();
+      moonlightCloudStatusPolicyTest();
+      moonlightBackupPolicyTest();
+      moonlightReconnectPolicyTest();
+      moonlightRuntimeContextFactoryTest();
+      remoteSessionServiceLeasePolicyTest();
+      moonlightNetworkHandlePolicyTest();
+      moonlightLanDiscoveryServiceTest();
+    });
   } else {
     return 0;
   }
@@ -240,7 +242,7 @@ function focusedDescribeNames(scope: string): string[] {
 }
 
 function expectedFocusedCount(scope: string): number {
-  if (scope === 'MoonlightDomainPolicy') { return 270; }
+  if (scope === 'MoonlightDomainPolicy') { return 278; }
   if (scope === 'TotpBrandResourceIntegration') { return 2; }
   if (scope === 'NativeCallbackEntryIntegration') { return 1; }
   if (scope === 'MoonlightSunshineInteropIntegration') { return 1; }
@@ -251,13 +253,14 @@ function expectedFocusedCount(scope: string): number {
   if (scope === 'RemoteCanvasInteractionPolicy_real_surface_contract') { return 3; }
   if (scope === 'RemoteKeyboardLayoutSelection_owner_session_generation') { return 3; }
   if (scope === 'RemoteModifierStateController_lifecycle_mirror') { return 1; }
-  if (scope === 'RemoteSessionTopBarPolicy') { return 24; }
-  if (scope === 'TotpBrandService') { return 23; }
+  if (scope === 'RemoteSessionTopBarPolicy') { return 43; }
+  if (scope === 'TotpBrandService') { return 24; }
   return 0;
 }
 
-function registerFocusedScopeGuard(scope: string): void {
-  console.error('focused scope rejected by exact allowlist: ' + scope);
+function registerFocusedScopeGuard(scope: string, expectedCount: number, registeredCount: number): void {
+  console.error('focused scope rejected by exact allowlist: ' + scope +
+    ' expected=' + expectedCount.toString() + ' registered=' + registeredCount.toString());
   // Hypium applies -s class after registration.  Register the hard-failure
   // guard under the exact rejected class name; a fixed guard name would be
   // filtered out and silently turn invalid input back into 0/0.
@@ -281,7 +284,7 @@ export default function testsuite() {
         ' registeredCount=' + registeredCount.toString() + ' exactCount=required');
       return;
     }
-    registerFocusedScopeGuard(scope);
+    registerFocusedScopeGuard(scope, expectedCount, registeredCount);
     return;
   }
   abilityTest();

@@ -173,7 +173,8 @@ struct LoginPage {
       const message: string = be && typeof be.message === 'string' ? be.message : '';
       hilog.info(0x0001, 'LoginDebug',
         '静默登录失败 code=' + code.toString() + ' msg=' + message + ', 显示登录页');
-      recordAccountLogin(ACCOUNT_LOGIN_SILENT, code === 1001502002 ? 'cancelled' : 'failed', code);
+      recordAccountLogin(ACCOUNT_LOGIN_SILENT,
+        code === authentication.AuthenticationErrorCode.USER_CANCELED ? 'cancelled' : 'failed', code);
       if (code !== 0 && code !== 1001502002) {
         this.loginError = silentLoginFallbackMessage(code, false);
       }
@@ -301,12 +302,15 @@ struct LoginPage {
     } catch (err) {
       const be: BusinessError = err as BusinessError;
       hilog.error(0x0001, 'LoginDebug', '异常: code=' + be.code + ' msg=' + be.message + ' name=' + be.name);
-      recordAccountLogin(ACCOUNT_LOGIN_INTERACTIVE, be.code === 1001502002 ? 'cancelled' : 'failed',
+      recordAccountLogin(ACCOUNT_LOGIN_INTERACTIVE,
+        be.code === authentication.AuthenticationErrorCode.USER_CANCELED ? 'cancelled' : 'failed',
         typeof be.code === 'number' ? be.code : 0);
       if (be.code === 1001502014) {
         this.showEnterpriseSheet = true;
-      } else if (be.code === 1001502002) {
+      } else if (be.code === authentication.AuthenticationErrorCode.USER_CANCELED) {
         this.loginError = '用户取消了登录';
+      } else if (be.code === authentication.AuthenticationErrorCode.APP_NOT_AUTHORIZED) {
+        this.loginError = '还未取得华为账号授权，可重试登录或进入本地模式。';
       } else {
         this.loginError = '登录失败 [' + be.code + ']: ' + be.message;
         promptAction.showDialog({

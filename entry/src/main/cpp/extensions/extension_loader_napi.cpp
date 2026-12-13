@@ -280,6 +280,7 @@ struct SessionDiagnosticsCounters {
     mutable std::mutex timingMutex;
     std::deque<int64_t> decodeSamplesUs;
     // One successfully presented VNC frame, protected by timingMutex.
+    int64_t vncHeaderWaitMs = -1, vncPixelPayloadBytes = -1, vncCopyRects = -1;
     int64_t vncUpdateUs = -1, vncZrleUs = -1, vncPresentUs = -1, vncUploadBytes = -1;
     mutable std::mutex rateMutex;
     uint64_t lastRateAtMs = 0;
@@ -327,6 +328,7 @@ struct SessionDiagnosticsCounters {
         inputEventsDropped.store(0, std::memory_order_release);
         std::lock_guard<std::mutex> lock(timingMutex);
         decodeSamplesUs.clear();
+        vncHeaderWaitMs = vncPixelPayloadBytes = vncCopyRects = -1;
         vncUpdateUs = vncZrleUs = vncPresentUs = vncUploadBytes = -1;
         std::lock_guard<std::mutex> rateLock(rateMutex);
         lastRateAtMs = 0;
@@ -4632,6 +4634,9 @@ napi_value NapiGetSessionDiagnostics(napi_env env, napi_callback_info info) {
         counters ? counters->lastDirtyHeight.load(std::memory_order_acquire) : 0);
     if (vncSession && counters) {
         std::lock_guard<std::mutex> timingLock(counters->timingMutex);
+        SetObjectInt64(env, result, "vncHeaderWaitMs", counters->vncHeaderWaitMs);
+        SetObjectInt64(env, result, "vncPixelPayloadBytes", counters->vncPixelPayloadBytes);
+        SetObjectInt64(env, result, "vncCopyRects", counters->vncCopyRects);
         SetObjectInt64(env, result, "vncUpdateUs", counters->vncUpdateUs);
         SetObjectInt64(env, result, "vncZrleUs", counters->vncZrleUs);
         SetObjectInt64(env, result, "vncPresentUs", counters->vncPresentUs);
@@ -5445,7 +5450,7 @@ napi_value NapiConnect(napi_env env, napi_callback_info info) {
         if (cfg.vncFrameRateLimit != 0 && cfg.vncFrameRateLimit != 15 &&
             cfg.vncFrameRateLimit != 60) cfg.vncFrameRateLimit = 30;
         if (cfg.vncSecurityPolicy != "secure_only" && cfg.vncSecurityPolicy != "trusted_network" &&
-            cfg.vncSecurityPolicy != "allow_plaintext" && cfg.vncSecurityPolicy != "system_vpn") cfg.vncSecurityPolicy = "secure_only";
+            cfg.vncSecurityPolicy != "backtopc" && cfg.vncSecurityPolicy != "allow_plaintext" && cfg.vncSecurityPolicy != "system_vpn") cfg.vncSecurityPolicy = "secure_only";
     }
 
     if (invalidConfigField) {
@@ -5819,7 +5824,8 @@ napi_value NapiConnect(napi_env env, napi_callback_info info) {
         const auto& selection = ticket.selection;
         const auto& screen = selection.view;
         if (session->vncScreen.snapshot().revision != selection.revision ||
-            ticket.number <= session->vncPresentedNumber) return;
+            ticket.number < session->vncPresentedNumber ||
+            (ticket.number == session->vncPresentedNumber && !ticket.redraw)) return;
         session->vncPresentedNumber = ticket.number;
         if (session->vncTextureRevision != selection.revision) {
             session->vncTexture.invalidate();
@@ -5832,6 +5838,7 @@ napi_value NapiConnect(napi_env env, napi_callback_info info) {
             session->vncTexture.invalidate();
             session->vncScreen.record(selection.revision, false);
             session->diagnostics.presentationRejected.fetch_add(1, std::memory_order_relaxed);
+            if (session->vncPresenter) session->vncPresenter->requestRedraw(ticket.number);
             OH_LOG_WARN(LOG_APP,
                         "[ExtLoader][VNC-DIAG] raw frame target not ready width=%{public}d height=%{public}d size=%{public}zu generation=%{public}llu rejection=%{public}d",
                         frame.width, frame.height, frame.size,
@@ -5860,12 +5867,19 @@ napi_value NapiConnect(napi_env env, napi_callback_info info) {
                 target.generation);
         }
         session->vncScreen.record(selection.revision, present.presented());
-        if (!present.presented()) session->vncTexture.invalidate();
+        if (!present.presented()) {
+            session->vncTexture.invalidate();
+            if (present.result != RdpPresentResult::InvalidFrame && session->vncPresenter)
+                session->vncPresenter->requestRedraw(ticket.number);
+        }
         textureLock.unlock();
         if (present.presented()) {
             {
                 auto& diag = session->diagnostics;
                 std::lock_guard<std::mutex> timingLock(diag.timingMutex);
+                diag.vncHeaderWaitMs = frame.vncHeaderWaitMs;
+                diag.vncPixelPayloadBytes = frame.vncPixelPayloadBytes;
+                diag.vncCopyRects = frame.vncCopyRects;
                 diag.vncUpdateUs = frame.vncUpdateUs;
                 diag.vncZrleUs = frame.vncZrleDecodeUs;
                 diag.vncPresentUs = present.queueWaitUs + present.uploadUs + present.drawUs + present.swapUs;
@@ -13701,6 +13715,7 @@ napi_value NapiRequestFrameRefresh(napi_env env, napi_callback_info info) {
             lookup == g_sessionRegistry.end() ? nullptr : lookup->second;
         if (session && session->lifecycle.load(std::memory_order_acquire) ==
                 SessionContext::Lifecycle::Active) {
+            if (session->vncPresenter) session->vncPresenter->requestRedraw();
             std::lock_guard<std::mutex> adapterLock(session->adapterMutex);
             activeConnection = session->adapter;
         }

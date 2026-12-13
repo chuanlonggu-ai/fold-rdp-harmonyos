@@ -14,6 +14,33 @@ export interface VncConnectionErrorDiagnosis {
 
 export function diagnoseVncConnectionError(nativeMessage: string): VncConnectionErrorDiagnosis {
   const message: string = nativeMessage.trim();
+  if (message.includes('E-VNC-FRAME-INCOMPLETE')) {
+    return { title: '画面传输中断', detail: '一组画面数据未收齐。请从原主机重新连接以同步画面。', code: 'E-VNC-FRAME-INCOMPLETE' };
+  }
+  if (message.includes('E-VNC-VPN-INVENTORY')) {
+    return { title: '无法读取系统的网络列表', detail: '检查应用的网络信息权限。', code: 'E-VNC-VPN-INVENTORY' };
+  }
+  if (message.includes('E-VNC-VPN-NOT-VISIBLE')) {
+    return { title: '当前应用看不到系统 VPN', detail: '检查 VPN 是否已连接并允许此应用使用。', code: 'E-VNC-VPN-NOT-VISIBLE' };
+  }
+  if (message.includes('E-VNC-VPN-BEARER')) {
+    return { title: '无法确认 VPN 网络类型', detail: '请检查系统隧道状态后重试。', code: 'E-VNC-VPN-BEARER' };
+  }
+  if (message.includes('E-VNC-VPN-PROPERTIES')) {
+    return { title: '无法取得系统 VPN 的接口或路由信息', detail: '请在组网工具中核对系统隧道是否已配置。', code: 'E-VNC-VPN-PROPERTIES' };
+  }
+  if (message.includes('E-VNC-VPN-INTERFACE')) {
+    return { title: '目标路由与 VPN 接口不一致', detail: '请检查组网工具发布的目标路由和接口。', code: 'E-VNC-VPN-INTERFACE' };
+  }
+  if (message.includes('E-VNC-VPN-BIND')) {
+    return { title: '系统拒绝将 VNC 连接绑定到 VPN', detail: '请检查此应用的组网访问权限。', code: 'E-VNC-VPN-BIND' };
+  }
+  if (message.includes('E-VNC-VPN-SOURCE')) {
+    return { title: '连接的源地址不属于目标 VPN', detail: '请检查系统隧道地址和目标路由。', code: 'E-VNC-VPN-SOURCE' };
+  }
+  if (message.includes('E-VNC-VPN-RECHECK')) {
+    return { title: '连接期间系统 VPN 路由发生变化', detail: '请等待隧道稳定后重新连接。', code: 'E-VNC-VPN-RECHECK' };
+  }
   if (message.includes('E-VNC-VPN-ROUTE')) {
     return { title: '系统 VPN 没有到这台电脑的组网路由', detail: '请连接组网工具，确认它允许远程桌面访问目标电脑的组网地址。', code: 'E-VNC-VPN-ROUTE' };
   }

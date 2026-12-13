@@ -3,34 +3,34 @@
 #include "vnc_monitor_frames.h"
 #include "vnc_texture_frame.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
 
-// Each slot owns a tightly packed copy of the selected screen. The consumer
-// may block inside EGL. The producer continues updating the other slot from
-// the decoder's authoritative framebuffer, never retaining its borrowed view.
+// One authoritative selected-screen snapshot and one display image. Network
+// updates modify the snapshot even while EGL owns the display image. Bytes
+// outside the accumulated damage already match the previous presentation.
 class VncFramePresenter {
 public:
     struct Ticket {
         VncScreenPresentation::Selection selection;
         uint64_t number = 0;
         uint64_t changedBytes = 0;
+        bool redraw = false;
     };
     using Sink = std::function<void(const VideoFrame&, const Ticket&)>;
-    explicit VncFramePresenter(Sink sink) : state_(std::make_shared<State>()) {
-        worker_ = std::thread([state = state_, sink = std::move(sink)] { consume(*state, sink); });
-    }
+
+    explicit VncFramePresenter(Sink sink) : state_(std::make_shared<State>()),
+        worker_([state = state_, sink = std::move(sink)] { display(*state, sink); }) {}
     ~VncFramePresenter() { stop(); }
-    VncFramePresenter(const VncFramePresenter&) = delete;
-    VncFramePresenter& operator=(const VncFramePresenter&) = delete;
 
     void stop() {
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
-            state_->stopping = true;
+            state_->closed = true;
         }
         state_->wake.notify_one();
         if (!worker_.joinable()) return;
@@ -38,158 +38,192 @@ public:
         else worker_.join();
     }
 
+    // Retry a failed swap only while this exact frame is current. A surface
+    // attachment requests an immediate replay of the latest selected screen.
+    void requestRedraw(uint64_t failedTicket = 0) {
+        State& s = *state_;
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.closed || !s.ticket.number || (failedTicket && failedTicket != s.ticket.number)) return;
+        const auto delay = failedTicket ? std::chrono::milliseconds(32 << std::min(5U, s.retryCount))
+                                        : std::chrono::milliseconds(0);
+        s.retryCount = failedTicket ? std::min(5U, s.retryCount+1) : 0;
+        const auto due = std::chrono::steady_clock::now() + delay;
+        if (!s.replay || due < s.replayAt) s.replayAt = due;
+        s.replay = true;
+        s.wake.notify_one();
+    }
+
     bool submit(const VideoFrame& frame, const Ticket& ticket) {
         if (!vncFrameHasPixels(frame)) return false;
-        RawFrameDamage changed;
-        const bool full = frame.dirtyX < 0;
-        if (full) changed.add({0, 0, frame.width, frame.height});
-        else if (frame.rawDamage) changed = *frame.rawDamage;
-        else changed.add({frame.dirtyX, frame.dirtyY, frame.dirtyWidth, frame.dirtyHeight});
-        if (!changed.size()) return false;
-        for (auto r : changed) if (!r.inside(frame.width, frame.height)) return false;
+        const RawDamageRect screen{0, 0, frame.width, frame.height};
+        RawFrameDamage reported;
+        if (frame.dirtyX < 0) reported.add(screen);
+        else if (frame.rawDamage) reported = *frame.rawDamage;
+        else reported.add({frame.dirtyX, frame.dirtyY, frame.dirtyWidth, frame.dirtyHeight});
+        if (!reported.size()) return false;
+        for (auto r : reported) if (!r.inside(frame.width, frame.height)) return false;
 
-        auto& s = *state_;
+        State& s = *state_;
         std::lock_guard<std::mutex> lock(s.mutex);
-        if (s.stopping || ticket.number <= s.ticket.number ||
-            frame.vncConnectionSerial < s.frame.vncConnectionSerial ||
-            ticket.selection.revision < s.ticket.selection.revision) return false;
-        const bool reset = s.frame.width != frame.width || s.frame.height != frame.height ||
-            s.ticket.selection.revision != ticket.selection.revision ||
-            s.frame.vncConnectionSerial != frame.vncConnectionSerial;
-        if (reset) {
-            for (auto& slot : s.slots) slot.owed = {};
-            s.pending = {};
-            s.full = false;
+        if (s.closed || ticket.number <= s.ticket.number ||
+            ticket.selection.revision < s.ticket.selection.revision ||
+            frame.vncConnectionSerial < s.frame.vncConnectionSerial) return false;
+        const bool reset = frame.width != s.frame.width || frame.height != s.frame.height ||
+            frame.vncConnectionSerial != s.frame.vncConnectionSerial ||
+            ticket.selection.revision != s.ticket.selection.revision;
+        const int pitch = frame.width * 4;
+        const auto& latest = s.snapshotBehind ? s.displayPixels : s.snapshot;
+        bool dense = false;
+        if (!reset && frame.dirtyX >= 0 && reported.size() == 1 && reported.bounds().area() == screen.area()) {
+            dense = broadlyChanging(frame, latest);
         }
-        // The newest snapshot is either the pending slot or the one currently
-        // being displayed. Its pixels are read-only until the consumer returns.
-        if (!full && !reset) {
-            const auto& previous = s.slots[s.ready ? s.writer : 1-s.writer].pixels;
-            changed = changedPixels(frame, previous, changed);
-        }
-        auto& writer = s.slots[s.writer];
-        const RawDamageRect desktop{0, 0, frame.width, frame.height};
-        RawFrameDamage copy = writer.owed;
-        if (reset || full || writer.pixels.empty()) copy.add(desktop);
-        else for (auto r : changed) copy.add(r);
-        try {
-            writer.pixels.resize(static_cast<size_t>(frame.width) * frame.height * 4);
-        } catch (const std::bad_alloc&) {
-            // A partially accumulated update cannot be presented. Recover
-            // from the next complete authoritative view on either slot.
-            s.frame = {};
-            s.pending = {};
-            s.ready = false;
-            return false;
-        }
-        for (auto r : copy) {
-            for (int y = r.y; y < r.y+r.h; ++y) {
-                std::memcpy(writer.pixels.data() + (static_cast<size_t>(y)*frame.width+r.x)*4,
-                            frame.data + static_cast<size_t>(y)*frame.stride + r.x*4,
-                            static_cast<size_t>(r.w)*4);
+        if (reset || frame.dirtyX < 0 || dense) {
+            try {
+                s.snapshot.resize(static_cast<size_t>(pitch) * frame.height);
+            } catch (const std::bad_alloc&) {
+                return false;
             }
+            copyRect(screen, frame.data, frame.stride, s.snapshot.data(), pitch);
+            s.damage = {};
+            s.full = true;
+            s.snapshotBehind = false;
+            s.swapOnDisplay = dense;
+
+        } else {
+            if (s.snapshotBehind) {
+                // Both buffers have identical dimensions after a dense swap.
+                std::memcpy(s.snapshot.data(), s.displayPixels.data(), s.snapshot.size());
+                s.snapshotBehind = false;
+            }
+            for (auto r : reported) accumulate(s, frame, pitch, r);
         }
-        writer.owed = {};
-        auto& other = s.slots[1-s.writer];
-        if (reset || full) other.owed.add(desktop);
-        else for (auto r : changed) other.owed.add(r);
-        if (reset || full) s.full = true;
-        if (!s.full) for (auto r : changed) s.pending.add(r);
         s.frame = frame;
         s.frame.data = nullptr;
         s.frame.rawDamage = nullptr;
         s.ticket = ticket;
+        s.retryCount = 0;
         s.ready = true;
         s.wake.notify_one();
         return true;
     }
 
 private:
-    // Some servers re-encode a whole scrolling window, including unchanged
-    // margins. Trim broad updates against the last complete selected screen.
-    // Smaller updates keep their wire rectangles. Full-motion corners bypass
-    // the scan because a conservative bounding box already covers the frame.
-    static RawFrameDamage changedPixels(const VideoFrame& src, const std::vector<uint8_t>& previous,
-                                        const RawFrameDamage& reported) {
-        RawFrameDamage result;
-        const int pitch = src.width * 4;
-        auto differs = [&](int x, int y, int count) {
-            return std::memcmp(src.data + size_t(y)*src.stride + x*4,
-                               previous.data() + size_t(y)*pitch + x*4, size_t(count)*4) != 0;
-        };
-        for (auto r : reported) {
-            const int right = r.x+r.w, bottom = r.y+r.h;
-            if (r.area() < 128*1024 || reported.size() > 4 ||
-                (differs(r.x,r.y,1) && differs(right-1,r.y,1) &&
-                 differs(r.x,bottom-1,1) && differs(right-1,bottom-1,1))) {
-                result.add(r);
-                continue;
-            }
-            // Four vertical bands expose gaps between a sidebar, text and
-            // other windows. At most 16 rectangles reach the existing merger.
-            const int bandWidth = (r.w+3)/4;
-            for (int x = r.x; x < right; x += bandWidth) {
-                const int end = std::min(x+bandWidth, right);
-                int top = r.y, last = bottom;
-                while (top < last && !differs(x,top,end-x)) ++top;
-                if (top == last) continue;
-                while (last > top+1 && !differs(x,last-1,end-x)) --last;
-                auto columnChanged = [&](int col, int count) {
-                    for (int y = top; y < last; ++y)
-                        if (differs(col,y,count)) return true;
-                    return false;
-                };
-                constexpr int strip = 64;
-                int left = x, limit = end;
-                while (limit-left > strip && !columnChanged(left,strip)) left += strip;
-                while (limit-left > strip && !columnChanged(limit-strip,strip)) limit -= strip;
-                result.add({left,top,limit-left,last-top});
-            }
-        }
-        return result;
-    }
-    struct Slot { std::vector<uint8_t> pixels; RawFrameDamage owed; };
     struct State {
         std::mutex mutex;
         std::condition_variable wake;
-        Slot slots[2];
-        unsigned writer = 0;
-        RawFrameDamage pending;
+        std::vector<uint8_t> snapshot, displayPixels;
+        bool swapOnDisplay = false, snapshotBehind = false;
         VideoFrame frame;
         Ticket ticket;
-        bool full = false, ready = false, stopping = false;
+        RawFrameDamage damage;
+        bool ready = false, full = false, closed = false, replay = false;
+        unsigned retryCount = 0;
+        std::chrono::steady_clock::time_point replayAt{};
     };
-    static void consume(State& s, const Sink& sink) {
+
+    static void copyRect(RawDamageRect r, const uint8_t* source, int stride,
+                         uint8_t* target, int pitch) {
+        const auto bytes = static_cast<size_t>(r.w) * 4;
+        if (bytes == static_cast<size_t>(stride) && stride == pitch) {
+            std::memcpy(target + size_t(r.y)*pitch, source + size_t(r.y)*stride, bytes*r.h);
+            return;
+        }
+        for (int y = r.y; y < r.y+r.h; ++y) {
+            std::memcpy(target + size_t(y)*pitch + r.x*4, source + size_t(y)*stride + r.x*4, bytes);
+        }
+    }
+
+    static bool broadlyChanging(const VideoFrame& frame, const std::vector<uint8_t>& previous) {
+        // A conservative full upload is cheaper than thousands of comparisons
+        // during video or window motion. Samples choose cost only, never decide
+        // that pixels may be skipped.
+        for (int y : {0, frame.height/2, frame.height-1}) {
+            for (int x : {0, frame.width/2, frame.width-1}) {
+                if (std::memcmp(frame.data + size_t(y)*frame.stride + x*4,
+                    previous.data() + (size_t(y)*frame.width+x)*4, 4) == 0) return false;
+            }
+        }
+        return true;
+    }
+
+    static void accumulate(State& s, const VideoFrame& frame, int pitch, RawDamageRect r) {
+        if (r.area() < 128*1024) {
+            copyRect(r, frame.data, frame.stride, s.snapshot.data(), pitch);
+            s.damage.add(r);
+            return;
+        }
+        // A Mac may report a window-sized rectangle for a scrolling text
+        // column. Compare once in row strips and copy only changed spans.
+        for (int y = r.y; y < r.y+r.h; y += 32) {
+            for (int x = r.x; x < r.x+r.w; x += 128) {
+                const int end = std::min(y+32, r.y+r.h);
+                const int width = std::min(128, r.x+r.w-x);
+                int first = end, last = y;
+                for (int row = y; row < end; ++row) {
+                    auto* dst = s.snapshot.data() + size_t(row)*pitch + x*4;
+                    const auto* src = frame.data + size_t(row)*frame.stride + x*4;
+                    if (std::memcmp(dst, src, width*4) == 0) continue;
+                    std::memcpy(dst, src, width*4);
+                    first = std::min(first, row);
+                    last = row;
+                }
+                if (first <= last) s.damage.add({x, first, width, last-first+1});
+            }
+        }
+    }
+
+    static void display(State& s, const Sink& sink) {
+        auto& pixels = s.displayPixels;
         std::unique_lock<std::mutex> lock(s.mutex);
         for (;;) {
-            s.wake.wait(lock, [&]{ return s.ready || s.stopping; });
-            if (s.stopping) return;
-            auto frame = s.frame;
-            const auto ticket = s.ticket;
-            const auto damage = s.pending;
-            const auto& pixels = s.slots[s.writer].pixels;
-            frame.data = pixels.data();
-            frame.size = pixels.size();
-            frame.stride = frame.width*4;
-            if (s.full) {
-                frame.rawDamage = nullptr;
-                frame.dirtyX = frame.dirtyY = -1;
-                frame.dirtyWidth = frame.width;
-                frame.dirtyHeight = frame.height;
-            } else {
-                auto b = damage.bounds();
-                frame.rawDamage = &damage;
-                frame.dirtyX = b.x; frame.dirtyY = b.y;
-                frame.dirtyWidth = b.w; frame.dirtyHeight = b.h;
+            s.wake.wait(lock, [&] { return s.ready || s.replay || s.closed; });
+            if (s.closed) return;
+            if (!s.ready && std::chrono::steady_clock::now() < s.replayAt) {
+                const auto due = s.replayAt;
+                s.wake.wait_until(lock, due);
+                continue;
             }
-            s.writer = 1-s.writer;
-            s.ready = s.full = false;
-            s.pending = {};
+            auto frame = s.frame;
+            auto ticket = s.ticket;
+            ticket.redraw = s.replay;
+            s.replay = false;
+            const auto damage = s.damage;
+            const int pitch = frame.width * 4;
+            const RawDamageRect screen{0, 0, frame.width, frame.height};
+            try {
+                pixels.resize(s.snapshot.size());
+            } catch (const std::bad_alloc&) {
+                // The snapshot remains authoritative; retry on the next update.
+                s.ready = false;
+                s.full = true;
+                continue;
+            }
+            if (s.swapOnDisplay) {
+                pixels.swap(s.snapshot);
+                s.snapshotBehind = true;
+                s.swapOnDisplay = false;
+            } else if (s.full) copyRect(screen, s.snapshot.data(), pitch, pixels.data(), pitch);
+            else for (auto r : damage) copyRect(r, s.snapshot.data(), pitch, pixels.data(), pitch);
+            // A replay without a new network update reuses displayPixels in
+            // place. Rebuild the GPU texture even if that frame had no damage.
+            const bool uploadFull = s.full || ticket.redraw;
+            const auto bounds = uploadFull ? screen : damage.bounds();
+            frame.dirtyX = uploadFull ? -1 : bounds.x;
+            frame.dirtyY = uploadFull ? -1 : bounds.y;
+            frame.dirtyWidth = bounds.w;
+            frame.dirtyHeight = bounds.h;
+            frame.rawDamage = uploadFull ? nullptr : &damage;
+            frame.data = pixels.data();
+            frame.stride = pitch;
+            frame.size = pixels.size();
+            s.full = s.ready = false;
+            s.damage = {};
             lock.unlock();
             sink(frame, ticket);
             lock.lock();
         }
     }
+
     std::shared_ptr<State> state_;
     std::thread worker_;
 };

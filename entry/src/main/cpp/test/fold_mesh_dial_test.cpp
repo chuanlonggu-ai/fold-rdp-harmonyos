@@ -131,3 +131,15 @@ RDP_TEST_CASE(mesh_broker_expires_unanswered_requests_and_honors_cancel) {
     RDP_ASSERT(elapsed >= std::chrono::milliseconds(35) && elapsed < std::chrono::seconds(1));
     RDP_ASSERT_EQ(FoldMesh::Dial("peer.example", 5900, 20000, [] { return true; }), -1);
 }
+
+RDP_TEST_CASE(vnc_mesh_probe_preserves_known_failures_and_rejects_unknown_reasons) {
+    ResetPublisher reset;
+    for (const std::string reason : {"grant", "timeout", "port", "device", "service", "unknown"}) {
+        FoldMesh::SetPublisher([&](const std::string& id, const std::string&, uint16_t, uint32_t) {
+            FoldMesh::Complete(id, 0, "", "", reason);
+            return true;
+        });
+        const auto expected = reason == "unknown" ? "E-VNC-MESH-REQUIRED" : "E-VNC-MESH-" + reason;
+        RDP_ASSERT(FoldMesh::ProbeVncBanner("peer.example", 5917, 1000, false) == expected);
+    }
+}

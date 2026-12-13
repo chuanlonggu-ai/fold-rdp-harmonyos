@@ -9,17 +9,28 @@ import {
 export type VncTransport = 'direct_tcp' | 'ultravnc_repeater' | 'websocket_gateway' | 'ssh_tunnel';
 export type VncRepeaterMode = 'mode2' | 'mode12';
 export type VncScalingMode = 'fit' | 'integer' | 'one_to_one' | 'pan';
-export type VncSecurityPolicy = 'secure_only' | 'system_vpn' | 'trusted_network' | 'allow_plaintext';
+export type VncSecurityPolicy = 'secure_only' | 'system_vpn' | 'backtopc' | 'trusted_network' | 'allow_plaintext';
+
+/** Legacy records used generic trust names before the provider was selectable. */
+export function effectiveVncSecurityPolicy(value: string): VncSecurityPolicy {
+  if (value === 'backtopc') { return 'backtopc'; }
+  if (value === 'system_vpn' || value === 'trusted_network' || value === 'allow_plaintext') {
+    return 'system_vpn';
+  }
+  return 'secure_only';
+}
 
 export function vncSecurityPolicyLabel(policy: string): string {
-  if (policy === 'secure_only') { return '仅 TLS'; }
-  return policy === 'system_vpn' ? '系统 VPN' : 'BackToPC';
+  const route = effectiveVncSecurityPolicy(policy);
+  if (route === 'secure_only') { return '主机 TLS'; }
+  return route === 'backtopc' ? 'BackToPC 专用转发' : '当前系统组网';
 }
 
 export function vncSecurityPolicyHint(policy: string): string {
-  if (policy === 'secure_only') { return '目标主机必须提供 TLS，并通过证书验证。'; }
-  if (policy === 'system_vpn') { return '使用组网工具为这台电脑提供的加密连接，请填写电脑的组网地址。'; }
-  return '关闭主机 TLS 后，通过 BackToPC 连接已授权的电脑。';
+  const route = effectiveVncSecurityPolicy(policy);
+  if (route === 'secure_only') { return '使用系统网络连接目标主机，并验证 TLS 证书。'; }
+  if (route === 'backtopc') { return '专用转发通过 BackToPC 连接已授权的目标电脑。'; }
+  return '填写电脑的组网地址。可以使用 BackToPC、MeshArc、Tailscale 或其他提供系统 VPN 路由的工具。';
 }
 export type VncDisplayScaleMode = 'fit' | '100' | 'integer' | 'custom';
 export type VncImageQualityPreset = 'speed' | 'balanced' | 'quality' | 'custom';
@@ -123,7 +134,7 @@ export function defaultVncSettings(controlMode: number = 0): VncSettingsValues {
     localCursorMode: 'auto', touchpadSpeed: 100, reverseWheel: false,
     swapMouseButtons: false, diagnosticsExpanded: false, diagnosticsRefreshMs: 500,
     diagnosticsMetricMask: 63,
-    clipboardEnabled: false, securityPolicy: 'secure_only', defaultGatewayId: '',
+    clipboardEnabled: false, securityPolicy: 'system_vpn', defaultGatewayId: '',
     repeaterMode: 'mode12', syncPreferences: true, syncHosts: true, syncGateways: true,
     syncSecrets: false, syncTrust: false
   };

@@ -3,6 +3,20 @@ import { diagnoseVncConnectionError } from '../main/ets/services/VncConnectionEr
 
 export default function vncConnectionErrorPolicyTest(): void {
   describe('VncConnectionErrorPolicy', (): void => {
+    it('keeps_each_vpn_failure_stage_visible_in_native_messages', 0, (): void => {
+      const stages: string[] = ['INVENTORY','NOT-VISIBLE','BEARER','PROPERTIES','ROUTE','INTERFACE',
+        'BIND','DNS','CONNECT','SOURCE','RECHECK'];
+      let titles: string[] = [];
+      for (const stage of stages) {
+        const code = 'E-VNC-VPN-' + stage;
+        const diagnosis = diagnoseVncConnectionError('VNC 会话已结束 [' + code + ']');
+        expect(diagnosis.code).assertEqual(code);
+        expect(titles.indexOf(diagnosis.title)).assertEqual(-1);
+        titles.push(diagnosis.title);
+      }
+      expect(diagnoseVncConnectionError('E-VNC-FRAME-INCOMPLETE').title).assertEqual('画面传输中断');
+    });
+
     it('guides_mesh_failures_through_network_address_and_optional_device_consent', 0, (): void => {
       const diagnosis = diagnoseVncConnectionError('E-VNC-MESH-REQUIRED');
       expect(diagnosis.code).assertEqual('E-VNC-MESH-REQUIRED');

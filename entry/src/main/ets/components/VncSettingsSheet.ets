@@ -249,7 +249,7 @@ export struct VncSettingsSheet {
         message += (message === '' ? '' : '\n') + 'trust 指纹只同步记录，不会自动信任新设备。';
       }
       if (needsPlaintextConfirmation) {
-        message += (message === '' ? '' : '\n') + '关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。';
+        message += (message === '' ? '' : '\n') + '关闭主机 TLS 时，请确认当前组网提供到目标电脑的加密路由。';
       }
       promptAction.showDialog({
         title: '确认 VNC 安全设置',
@@ -717,13 +717,13 @@ export struct VncSettingsSheet {
           (): boolean => this.securityPolicy === 'secure_only'), (): void => {
           this.securityPolicy = 'secure_only'; this.markDirty();
         })
-        this.choice('系统 VPN', UIUtils.makeBinding<boolean>(
+        this.choice('当前组网', UIUtils.makeBinding<boolean>(
           (): boolean => this.securityPolicy === 'system_vpn'), (): void => {
           this.securityPolicy = 'system_vpn'; this.markDirty();
         }, 7)
-        this.choice('BackToPC', UIUtils.makeBinding<boolean>(
-          (): boolean => this.securityPolicy === 'trusted_network' || this.securityPolicy === 'allow_plaintext'), (): void => {
-          this.securityPolicy = 'trusted_network'; this.markDirty();
+        this.choice('专用转发', UIUtils.makeBinding<boolean>(
+          (): boolean => this.securityPolicy === 'backtopc'), (): void => {
+          this.securityPolicy = 'backtopc'; this.markDirty();
         }, 7)
       }.width('100%').margin({ bottom: 12 })
       Text(vncSecurityPolicyHint(this.securityPolicy))

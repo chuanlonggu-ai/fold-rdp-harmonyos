@@ -1,6 +1,6 @@
 import { describe, it, expect } from '@ohos/hypium';
 import {
-  defaultVncSettings,
+  effectiveVncSecurityPolicy, defaultVncSettings,
   VncHostValues,
   VncSettingsValues
 } from '../main/ets/services/VncModelPolicy';
@@ -18,6 +18,13 @@ function hostWithScaling(scalingMode: 'fit' | 'integer' | 'one_to_one' | 'pan',
 
 export default function vncSessionSettingsPolicyTest(): void {
   describe('VncSessionSettingsPolicy', (): void => {
+    it('requires_explicit_opt_in_to_dedicated_dial', 0, (): void => {
+      expect(defaultVncSettings().securityPolicy).assertEqual('system_vpn');
+      expect(effectiveVncSecurityPolicy('trusted_network')).assertEqual('system_vpn');
+      expect(effectiveVncSecurityPolicy('allow_plaintext')).assertEqual('system_vpn');
+      expect(effectiveVncSecurityPolicy('backtopc')).assertEqual('backtopc');
+      expect(effectiveVncSecurityPolicy('unknown')).assertEqual('secure_only');
+    });
     it('accepts_device_class_control_defaults_for_new_users', 0, (): void => {
       expect(defaultVncSettings().controlMode).assertEqual(0);
       expect(defaultVncSettings(2).controlMode).assertEqual(2);
@@ -49,7 +56,7 @@ export default function vncSessionSettingsPolicyTest(): void {
       const effective = resolveEffectiveVncSessionSettings(settings, host);
       expect(effective.viewOnly).assertTrue();
       expect(effective.clipboardEnabled).assertTrue();
-      expect(effective.securityPolicy).assertEqual('trusted_network');
+      expect(effective.securityPolicy).assertEqual('system_vpn');
       expect(effective.touchpadSpeed).assertEqual(145);
       expect(effective.imageQualityPreset).assertEqual('quality');
       expect(effective.showDiagnostics).assertTrue();

@@ -31,7 +31,7 @@ export class FoldMeshDialService {
     } catch (_error) {}
   }
 
-  static probeVnc(host: string, port: number, systemVpn: boolean = false): Promise<string> {
+  static probeVnc(host: string, port: number, systemVpn: boolean = true): Promise<string> {
     if (!systemVpn) { FoldMeshDialService.install(); }
     return rdpnapi.probeMeshVnc(host, port, systemVpn);
   }

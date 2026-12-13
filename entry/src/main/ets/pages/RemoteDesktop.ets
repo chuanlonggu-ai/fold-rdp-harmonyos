@@ -1,3 +1,4 @@
+import { FoldMeshDialService } from '../services/FoldMeshDialService';
 import { MonitorRect } from '../services/VncMonitorWorkspacePolicy';
 import { VncMonitorWorkspace } from '../components/VncMonitorWorkspace';
 import { SessionTrafficSampler, SessionTrafficSnapshot, SessionTrafficView } from '../services/SessionTrafficSampler';
@@ -759,7 +760,6 @@ import {
   resolveBackgroundVideoPrewarmMode
 } from '../services/BackgroundVideoPrewarmPolicy';
 import {
-  containsRdpServerErrorInfo,
   RDP_CONNECT_FAILURE_UNCLASSIFIED,
   RDP_SESSION_END_UNCLASSIFIED,
   rdpSessionErrorSheetPrefersLandscapeCenter,
@@ -6817,7 +6817,7 @@ struct RemoteDesktop {
   private rdpPerformanceSummary(): RdpSessionPerformanceSummary {
     return rdpSessionPerformanceSummary(this.rdpRenderStats.lastRenderResult,
       this.rdpRenderStats.lastRemoteUpdateAgeMs, this.rdpRenderStats.queueP95Us,
-      this.rdpRenderStats.gfxChannelConnected);
+      this.rdpRenderStats.gfxChannelConnected, this.rdpRenderStats.networkCheckFailures, this.rdpRenderStats.eventLoopAgeMs);
   }
 
   private rdpToolbarAvailableHeight(): number {
@@ -15425,6 +15425,7 @@ struct RemoteDesktop {
 
   private startDesktopNativeStateMonitor(sessionId: number, attemptId: number): void {
     this.clearDesktopNativeStateMonitor();
+    let recovering: boolean = false;
     const poll = (): void => {
       if (attemptId !== this.connectAttemptId || this.sessionId !== sessionId ||
         !this.connected || this.cleanupStarted || !this.pendingHost ||
@@ -15446,31 +15447,45 @@ struct RemoteDesktop {
         this.desktopNativeStateMonitorTimer = setTimeout(poll, 500);
         return;
       }
-      this.syncRdpLogicalSizeFromNative(sessionId, attemptId);
+      if (state === 3 || state === 1) {
+        if (!recovering) {
+          this.markRdpGeometryPending('transport-reconnect');
+          promptAction.showToast({ message: 'RDP 连接中断，正在重新连接', duration: 1800 });
+        }
+        recovering = true;
+        this.desktopNativeStateMonitorTimer = setTimeout(poll, 500);
+        return;
+      }
       if (state === 4 || state === 0) {
         const nativeMessage: string = this.loader.getConnectionLastMessage(sessionId);
         hilog.error(RD_DOMAIN, RD_TAG, 'RDP native post-connect state=' + state.toString() +
           ' message=' + safeError(nativeMessage));
-        if (containsRdpServerErrorInfo(nativeMessage) || state === 4) {
-          const model: RdpSessionErrorDialogModel =
-            rdpSessionErrorFromNativeMessage(
-              nativeMessage, RDP_SESSION_END_UNCLASSIFIED,
-              RdpSessionErrorSource.TRANSPORT_FAILURE);
-          hilog.error(RD_DOMAIN, RD_TAG, 'RDP terminal classified state=' + state.toString() +
-            ' source=' + model.source + ' code=' + model.code);
-          recordRdpFailure(nativeMessage, RDP_FAILURE_IN_SESSION, 0);
-          this.connectionError = model.title;
-          this.connectionErrorDetail = model.message + ' 错误代码: ' + model.code;
-          const cleanupReason: string = model.source === RdpSessionErrorSource.SERVER_ERROR_INFO
-            ? 'rdp-native-errorinfo' : 'rdp-native-transport-error';
-          this.showRdpSessionErrorModel(model, cleanupReason);
-          if (shouldCleanupRdpSessionBeforeErrorDismiss()) {
-            this.disconnectAndCleanup(cleanupReason);
-          }
+        const model: RdpSessionErrorDialogModel =
+          rdpSessionErrorFromNativeMessage(
+            nativeMessage, RDP_SESSION_END_UNCLASSIFIED,
+            RdpSessionErrorSource.TRANSPORT_FAILURE);
+        hilog.error(RD_DOMAIN, RD_TAG, 'RDP terminal classified state=' + state.toString() +
+          ' source=' + model.source + ' code=' + model.code);
+        recordRdpFailure(nativeMessage, RDP_FAILURE_IN_SESSION, 0);
+        this.connectionError = model.title;
+        this.connectionErrorDetail = model.message + ' 错误代码: ' + model.code;
+        const cleanupReason: string = model.source === RdpSessionErrorSource.SERVER_ERROR_INFO
+          ? 'rdp-native-errorinfo' : 'rdp-native-transport-error';
+        this.showRdpSessionErrorModel(model, cleanupReason);
+        if (shouldCleanupRdpSessionBeforeErrorDismiss()) {
+          this.disconnectAndCleanup(cleanupReason);
         }
         this.desktopNativeStateMonitorTimer = -1;
         return;
       }
+      if (recovering) {
+        if (this.loader.getRdpRenderStats(sessionId).renderedPaintCount <= 0) {
+          this.desktopNativeStateMonitorTimer = setTimeout(poll, 500);
+          return;
+        }
+        recovering = false;
+      }
+      this.syncRdpLogicalSizeFromNative(sessionId, attemptId);
       this.desktopNativeStateMonitorTimer = setTimeout(poll, 500);
     };
     this.desktopNativeStateMonitorTimer = setTimeout(poll, 500);
@@ -16944,6 +16959,9 @@ struct RemoteDesktop {
         if (!vncEndpointForConnect.ok) {
           throw new Error(vncEndpointForConnect.errorCode || 'VNC endpoint 无效 [E-VNC-ENDPOINT-INVALID]');
         }
+        if (!vncEndpointForConnect.tlsRequired && vncEndpointForConnect.securityPolicy === 'backtopc') {
+          FoldMeshDialService.install();
+        }
         if (this.vncCertificateEndpoint === null ||
           this.vncCertificateEndpoint.endpointBindingFingerprint !==
             vncEndpointForConnect.endpointBindingFingerprint) {
@@ -17617,6 +17635,11 @@ struct RemoteDesktop {
         await this.srv.updateConnectionHealth(host.id, -1, false);
       }
       if (host.protocol === 'vnc' && vncHost !== null) {
+        if (rawConnectionDetail.includes('E-VNC-VPN-') || rawConnectionDetail.includes('E-VNC-FRAME-INCOMPLETE')) {
+          const diagnosis = diagnoseVncConnectionError(rawConnectionDetail);
+          this.connectionError = diagnosis.title;
+          this.connectionErrorDetail = diagnosis.detail + ' [' + diagnosis.code + ']';
+        }
         if (this.shouldReturnVncCertificatePreflight(this.connectionErrorDetail)) {
           this.returnVncPreflightFailureToHostList(vncHost, 'certificate_retry');
           return;

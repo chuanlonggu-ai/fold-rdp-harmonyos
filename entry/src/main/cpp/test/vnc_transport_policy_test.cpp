@@ -62,12 +62,13 @@ RDP_TEST_CASE(vnc_websocket_authority_formats_ipv6_and_rfc6874_scope) {
     RDP_ASSERT(!vncFormatWebSocketAuthority("fe80::20%7", 443, authority));
 }
 
-RDP_TEST_CASE(vnc_plain_session_requires_a_provider_even_for_loopback_and_tailnet_addresses) {
+RDP_TEST_CASE(explicit_backtopc_never_bypasses_provider_for_loopback_or_mesh_addresses) {
     FoldMesh::SetPublisher({});
     for (const char* host : {"127.0.0.1", "100.64.0.1", "device.example.ts.net"}) {
         VncTransportConfig config;
         config.host = host;
         config.tls = false;
+        config.systemVpn = false;
         VncTransport transport;
         std::string error;
         RDP_ASSERT(!transport.connect(config, error));

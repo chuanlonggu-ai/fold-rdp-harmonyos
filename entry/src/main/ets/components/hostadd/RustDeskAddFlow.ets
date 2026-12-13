@@ -304,12 +304,12 @@ export struct RustDeskAddFlow {
       this.header()
       if (this.step === 1) {
         Row() {
-          this.modeButton('按设备 ID', '查找已授权的BackToPC设备', false)
+          this.modeButton('按设备 ID', '查找当前组网内已授权的设备', false)
           Blank().width(8)
-          this.modeButton('按组网地址', '对端 Tailscale IP 或设备名', true)
+          this.modeButton('按组网地址', '对端组网 IP 或设备名', true)
         }.width('100%').margin({ bottom: 16 })
         if (!this.direct) {
-          Text('ID 服务器须可通过 BackToPC 访问，并返回对端的 Tailscale 地址。如果只提供 hbbr 中继，请使用“按组网地址”。')
+          Text('ID 服务器须可通过当前组网访问，并返回对端的组网地址。如果只提供 hbbr 中继，请使用“按组网地址”。')
             .fontSize(11).fontColor(this.pal().text3).width('100%').margin({ bottom: 10 })
           if (this.relays.length === 0) {
             Text('还没有中继服务器，请先到中继目录添加。').fontSize(13).fontColor(this.pal().text3)
@@ -349,8 +349,8 @@ export struct RustDeskAddFlow {
               })
           }.width('100%').margin({ bottom: 10 })
           Text(this.useLan ?
-            '搜索可发现同一局域网的设备。若返回的地址未在BackToPC中获授权，请选择“手动地址”填写对端的 Tailscale 地址。' :
-            '请填写BackToPC中已授权设备的 Tailscale IP 或设备名。' +
+            '搜索可发现同一局域网的设备。若返回的地址未在当前组网中获授权，请选择“手动地址”填写对端的组网地址。' :
+            '请填写当前组网中已授权设备的组网 IP 或设备名。' +
               '端口默认 21118，对端 RustDesk 需开启“允许 IP 直接访问”。')
             .fontSize(11).fontColor(this.pal().text3).width('100%').margin({ bottom: 10 })
           if (this.useLan) {
@@ -430,7 +430,7 @@ export struct RustDeskAddFlow {
             })
         }.width('100%').margin({ bottom: 12 })
         if (this.direct) {
-          this.field('直连地址', this.directHost, '对端 Tailscale IP 或设备名',
+          this.field('直连地址', this.directHost, '对端组网 IP 或设备名',
             (v: string): void => { this.directHost = v; }, false, !this.useLan)
           this.field('直连端口', this.directPortText, this.defaultDirectPort.toString(),
             (v: string): void => { this.directPortText = v; }, false, !this.useLan)

@@ -14,7 +14,7 @@ import {
   VncPreferredEncoding,
   VncColorDepth,
   VncLocalCursorMode,
-  defaultVncSettings,
+  effectiveVncSecurityPolicy, defaultVncSettings,
   validVncPort,
   vncSettingsPayload,
   finalizeVncRecord
@@ -269,7 +269,7 @@ export class VncSettingsService {
         Math.max(0, Math.min(65535, Math.floor(values.diagnosticsMetricMask))) :
         defaults.diagnosticsMetricMask,
       clipboardEnabled: values.clipboardEnabled,
-      securityPolicy: values.securityPolicy || defaults.securityPolicy,
+      securityPolicy: effectiveVncSecurityPolicy(values.securityPolicy || defaults.securityPolicy),
       defaultGatewayId: values.defaultGatewayId || '',
       repeaterMode: values.repeaterMode || defaults.repeaterMode,
       // Preserve the payload fields for older builds, but publish the unified

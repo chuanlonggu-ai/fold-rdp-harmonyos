@@ -127,7 +127,7 @@ function safeRepeaterTarget(value: string): boolean {
 function bindingFingerprint(ownerType: VncTlsEndpointOwnerType, ownerId: string,
   userId: string, storeIdentityFingerprint: string, transport: VncTransport,
   connectHost: string, connectPort: number,
-  serverName: string, tlsRequired: boolean): string {
+  serverName: string, tlsRequired: boolean, policy: VncSecurityPolicy): string {
   const seed: Record<string, Object> = {};
   seed['ownerType'] = ownerType;
   seed['ownerId'] = ownerId;
@@ -140,6 +140,7 @@ function bindingFingerprint(ownerType: VncTlsEndpointOwnerType, ownerId: string,
   // TLS mode is part of the endpoint identity. A certificate preflight for a
   // secure endpoint must never authorize a later plaintext downgrade.
   seed['tlsRequired'] = tlsRequired;
+  if (!tlsRequired) { seed['networkRoute'] = policy === 'backtopc' ? 'backtopc' : 'system_vpn'; }
   return vncPayloadHashSha256(vncCanonicalJson(seed));
 }
 
@@ -220,7 +221,7 @@ export function resolveVncTlsEndpoint(host: VncTlsHostInput,
     const ownerType: VncTlsEndpointOwnerType = 'host';
     const endpointBindingFingerprint: string = bindingFingerprint(
       ownerType, hostId, userId, storeIdentityFingerprint, host.transport,
-      connectHost, host.port, serverName, host.tls);
+      connectHost, host.port, serverName, host.tls, host.securityPolicy);
     const result: VncTlsEndpointResolution = emptyResolution(host);
     result.ok = true;
     result.endpointOwnerType = ownerType;
@@ -280,7 +281,7 @@ export function resolveVncTlsEndpoint(host: VncTlsHostInput,
   const endpointBindingFingerprint: string = bindingFingerprint(
     ownerType, gateway.id.trim(), userId, storeIdentityFingerprint, gateway.transport,
     gatewayConnectHost,
-    gateway.port, gatewayServerName, gateway.tls);
+    gateway.port, gatewayServerName, gateway.tls, host.securityPolicy);
   const result: VncTlsEndpointResolution = emptyResolution(host);
   result.ok = true;
   result.endpointOwnerType = ownerType;

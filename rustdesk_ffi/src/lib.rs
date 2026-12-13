@@ -388,7 +388,7 @@ fn pipeline_error_classification(
     }
     let error_text = error.to_string();
     if error_text == mesh_transport::denied().to_string() || base_code == "tailnet_peer_required" {
-        return ("tailnet_peer_required", "connect BackToPC and use the authorized peer Tailscale address");
+        return ("tailnet_peer_required", "connect the system VPN and use the authorized peer address");
     }
     let value = error_text.to_lowercase();
     if value.contains("please login")

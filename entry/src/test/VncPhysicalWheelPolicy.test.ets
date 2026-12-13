@@ -8,17 +8,16 @@ import {
   VncPhysicalWheelState,
   vncPhysicalMouseWheelDelta
 } from '../main/ets/services/VncPhysicalWheelPolicy';
-import { amplifyVncWheelOutputDelta } from '../main/ets/services/RemoteWheelPolicy';
 
 function accumulateTwoSamples(rawDelta: number): number {
   let state: VncPhysicalWheelState = resetVncPhysicalWheelState();
-  let totalDelta: number = 0;
+  let totalClicks: number = 0;
   for (let index: number = 0; index < 2; index++) {
     const sample = accumulateVncPhysicalTouchpadWheel(rawDelta, state, 1);
-    totalDelta += sample.delta;
+    totalClicks += sample.clicks;
     state = sample.state;
   }
-  return totalDelta;
+  return totalClicks;
 }
 
 export default function vncPhysicalWheelPolicyTest(): void {
@@ -74,18 +73,23 @@ export default function vncPhysicalWheelPolicyTest(): void {
       expect(vncPhysicalMouseWheelDelta(120, 100)).assertEqual(1);
     });
 
-    it('applies_the_same_three_times_wire_gain_to_mouse_and_touchpad', 0, (): void => {
-      expect(amplifyVncWheelOutputDelta(vncPhysicalMouseWheelDelta(45, 3)))
-        .assertEqual(3);
-      expect(amplifyVncWheelOutputDelta(accumulateTwoSamples(45)))
-        .assertEqual(3);
+    it('sends_fine_motion_on_each_sample_at_the_same_total_distance', 0, (): void => {
+      for (const raw of [1, 45, 120, -45]) {
+        const sign = raw > 0 ? 1 : -1;
+        const first = accumulateVncPhysicalTouchpadWheel(raw, resetVncPhysicalWheelState(), 1);
+        expect(first.clicks).assertEqual(sign);
+        expect(accumulateTwoSamples(raw)).assertEqual(3 * sign);
+      }
     });
 
-    it('adapts_touchpad_1_45_and_120_units_to_two_samples_per_tick', 0, (): void => {
-      expect(accumulateTwoSamples(1)).assertEqual(1);
-      expect(accumulateTwoSamples(45)).assertEqual(1);
-      expect(accumulateTwoSamples(120)).assertEqual(1);
-      expect(accumulateTwoSamples(-45)).assertEqual(-1);
+    it('scales_fractional_motion_before_converting_to_wire_clicks', 0, (): void => {
+      let state = resetVncPhysicalWheelState();
+      const expected = [0, 1, 1, 1];
+      for (const clicks of expected) {
+        const step = accumulateVncPhysicalTouchpadWheel(45, state, 1, 0, -1, 50);
+        expect(step.clicks).assertEqual(clicks);
+        state = step.state;
+      }
     });
 
     it('rebases_large_first_samples_before_fine_motion_can_starve', 0, (): void => {
@@ -93,20 +97,20 @@ export default function vncPhysicalWheelPolicyTest(): void {
       const large = accumulateVncPhysicalTouchpadWheel(120, state, 1);
       state = large.state;
       const fineOne = accumulateVncPhysicalTouchpadWheel(1, state, 1);
-      expect(fineOne.delta).assertEqual(1);
+      expect(fineOne.clicks).assertEqual(2);
       expect(fineOne.state.axisUnit).assertEqual(1);
 
       const medium = accumulateVncPhysicalTouchpadWheel(45,
         resetVncPhysicalWheelState(), 1);
       const mediumFine = accumulateVncPhysicalTouchpadWheel(1, medium.state, 1);
-      expect(mediumFine.delta).assertEqual(1);
-      expect(mediumFine.state.remainder).assertEqual(0);
+      expect(mediumFine.clicks).assertEqual(2);
+      expect(mediumFine.state.pendingUnits).assertEqual(0);
 
       const small = accumulateVncPhysicalTouchpadWheel(1,
         resetVncPhysicalWheelState(), 1);
       const accelerated = accumulateVncPhysicalTouchpadWheel(45, small.state, 1);
-      expect(accelerated.delta).assertEqual(2);
-      expect(accelerated.state.remainder).assertEqual(0.5);
+      expect(accelerated.clicks).assertEqual(6);
+      expect(accelerated.state.pendingUnits).assertEqual(20);
     });
 
     it('clears_stale_fraction_on_direction_change_and_caps_fast_samples', 0, (): void => {
@@ -115,31 +119,31 @@ export default function vncPhysicalWheelPolicyTest(): void {
       state = first.state;
       const second = accumulateVncPhysicalTouchpadWheel(45, state, 1);
       state = second.state;
-      expect(second.delta).assertEqual(1);
-      expect(second.state.remainder).assertEqual(0);
+      expect(second.clicks).assertEqual(2);
+      expect(second.state.pendingUnits).assertEqual(0);
 
       const reversed = accumulateVncPhysicalTouchpadWheel(-45, state, 1);
-      expect(reversed.delta).assertEqual(0);
-      expect(reversed.state.remainder).assertEqual(-0.5);
+      expect(reversed.clicks).assertEqual(-1);
+      expect(reversed.state.pendingUnits).assertEqual(-20);
 
       const fast = accumulateVncPhysicalTouchpadWheel(1000,
         resetVncPhysicalWheelState(), 10);
-      expect(fast.delta).assertEqual(VNC_PHYSICAL_TOUCHPAD_MAX_DELTA);
-      expect(fast.state.remainder).assertEqual(0);
+      expect(fast.clicks).assertEqual(VNC_PHYSICAL_TOUCHPAD_MAX_DELTA * 3);
+      expect(fast.state.pendingUnits).assertEqual(0);
     });
 
     it('does_not_leak_fraction_across_idle_gaps_or_input_sources', 0, (): void => {
       let state: VncPhysicalWheelState = resetVncPhysicalWheelState();
       const first = accumulateVncPhysicalTouchpadWheel(45, state, 1, 100, 1);
-      expect(first.state.remainder).assertEqual(0.5);
+      expect(first.state.pendingUnits).assertEqual(20);
       const afterIdle = accumulateVncPhysicalTouchpadWheel(45, first.state, 1, 400, 1);
-      expect(afterIdle.delta).assertEqual(0);
-      expect(afterIdle.state.remainder).assertEqual(0.5);
+      expect(afterIdle.clicks).assertEqual(1);
+      expect(afterIdle.state.pendingUnits).assertEqual(20);
 
       const afterSourceChange = accumulateVncPhysicalTouchpadWheel(
         45, first.state, 1, 120, 2);
-      expect(afterSourceChange.delta).assertEqual(0);
-      expect(afterSourceChange.state.remainder).assertEqual(0.5);
+      expect(afterSourceChange.clicks).assertEqual(1);
+      expect(afterSourceChange.state.pendingUnits).assertEqual(20);
     });
   });
 }

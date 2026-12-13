@@ -392,6 +392,14 @@ bool VncTransport::enableTls(const VncTransportConfig& config,
         error = "E-VNC-CERT-TLS-CONTEXT";
         return false;
     }
+    static constexpr unsigned char relayProtocol[] = "\x0a" "fold-rfb/1";
+    if (config.transport == "direct_tcp" &&
+        SSL_set_alpn_protos(ssl, relayProtocol, sizeof(relayProtocol) - 1) != 0) {
+        SSL_free(ssl);
+        SSL_CTX_free(context);
+        error = "E-VNC-CERT-TLS-CONTEXT";
+        return false;
+    }
     if (SSL_set_fd(ssl, socketFd_) != 1) {
         SSL_free(ssl);
         SSL_CTX_free(context);
@@ -508,6 +516,12 @@ bool VncTransport::enableTls(const VncTransportConfig& config,
     if (!validatePeerCertificate(config.expectedCertificateFingerprintSha256, error)) {
         return false;
     }
+    const unsigned char* selected = nullptr;
+    unsigned length = 0;
+    SSL_get0_alpn_selected(ssl, &selected, &length);
+    captureRelay_.store(length == sizeof(relayProtocol)-2 &&
+                        std::memcmp(selected, relayProtocol+1, length) == 0,
+                        std::memory_order_relaxed);
     return true;
 }
 
@@ -1006,6 +1020,7 @@ void VncTransport::close() {
     std::lock_guard<std::mutex> lock(writeMutex_);
     std::lock_guard<std::mutex> socketLock(socketLifetimeMutex_);
     open_ = false;
+    captureRelay_.store(false, std::memory_order_relaxed);
     websocket_ = false;
     websocketIncoming_.clear();
     websocketIncomingOffset_ = 0;

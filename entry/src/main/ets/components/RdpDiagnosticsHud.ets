@@ -1,3 +1,4 @@
+import { rdpSessionPerformanceSummary, RdpSessionPerformanceSummary } from '../services/RdpSessionSidebarPolicy';
 import { SessionTrafficView } from '../services/SessionTrafficSampler';
 import { SessionTrafficHud } from './SessionTrafficHud';
 import { RdpRenderStats } from '../types/rdpnapi';
@@ -112,14 +113,6 @@ function ageMs(value: number): string {
   return Math.round(value).toString() + ' ms';
 }
 
-function resultLabel(value: number, lastRemoteUpdateAgeMs: number): string {
-  if (!Number.isFinite(lastRemoteUpdateAgeMs) || lastRemoteUpdateAgeMs < 0) { return '待采样'; }
-  if (value >= 0) { return '正常'; }
-  if (value === -3) { return 'surface detached'; }
-  if (value === -4) { return 'generation mismatch'; }
-  return '送显恢复中';
-}
-
 /** Panel width when there is room; the tucked tab's size; how close to an edge a drop tucks it. */
 const PANEL_WIDTH: number = 272;
 const TAB_WIDTH: number = 46;
@@ -222,15 +215,15 @@ export struct RdpDiagnosticsHud {
       this.stats.graphicsMode.toUpperCase();
   }
 
-  private statusColor(): string {
-    return this.stats.lastRemoteUpdateAgeMs < 0 ? '#A8B0BF' :
-      (this.stats.lastRenderResult < 0 ? this.pal().danger : '#66DD7A');
+  private performance(): RdpSessionPerformanceSummary {
+    return rdpSessionPerformanceSummary(this.stats.lastRenderResult, this.stats.lastRemoteUpdateAgeMs,
+      this.stats.queueP95Us, this.stats.gfxChannelConnected, this.stats.networkCheckFailures, this.stats.eventLoopAgeMs);
   }
 
   @Builder
   private details() {
     SessionTrafficHud({ traffic: this.traffic, expanded: this.expanded })
-    this.metric({ label: '状态', value: resultLabel(this.stats.lastRenderResult, this.stats.lastRemoteUpdateAgeMs) })
+    this.metric({ label: '状态', value: this.performance().status })
     this.metric({ label: '队列 P95', value: durationUs(this.stats.queueP95Us) })
     this.metric({ label: '远端更新年龄', value: ageMs(this.stats.lastRemoteUpdateAgeMs) })
     if (this.expanded) {
@@ -272,7 +265,7 @@ export struct RdpDiagnosticsHud {
   private panel() {
     Column() {
       Row() {
-        Column().width(7).height(7).borderRadius(4).backgroundColor(this.statusColor())
+        Column().width(7).height(7).borderRadius(4).backgroundColor(this.performance().color)
         Text('RDP 性能监视').fontSize(11).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
           .margin({ left: 7 }).maxLines(1)
         Blank().layoutWeight(1)
@@ -320,7 +313,7 @@ export struct RdpDiagnosticsHud {
   @Builder
   private tab() {
     Row({ space: 5 }) {
-      Column().width(7).height(7).borderRadius(4).backgroundColor(this.statusColor())
+      Column().width(7).height(7).borderRadius(4).backgroundColor(this.performance().color)
       Text('RDP').fontSize(9).fontWeight(FontWeight.Bold).fontColor('#FFFFFF')
     }
     .width(TAB_WIDTH).height(TAB_HEIGHT).justifyContent(FlexAlign.Center)

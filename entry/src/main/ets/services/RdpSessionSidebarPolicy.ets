@@ -62,14 +62,15 @@ function ageMs(value: number): string {
 
 export function rdpSessionPerformanceSummary(lastRenderResult: number,
   lastRemoteUpdateAgeMs: number, queueP95Us: number,
-  gfxChannelConnected: boolean): RdpSessionPerformanceSummary {
+  gfxChannelConnected: boolean, networkFailures: number = 0, eventLoopAgeMs: number = -1): RdpSessionPerformanceSummary {
   const sampled: boolean = Number.isFinite(lastRemoteUpdateAgeMs) && lastRemoteUpdateAgeMs >= 0;
-  const stalled: boolean = sampled &&
-    lastRemoteUpdateAgeMs >= 2500;
+  const quiet: boolean = sampled && lastRemoteUpdateAgeMs >= 2500;
+  const stalled: boolean = eventLoopAgeMs >= 2500;
   const failed: boolean = lastRenderResult < 0;
   return {
-    status: failed ? '恢复中' : (!sampled ? '待采样' : (stalled ? '画面停滞' : '实时')),
-    color: failed || stalled ? '#FF6B6B' :
+    status: networkFailures > 0 ? '连接中断' : (stalled ? '连接无响应' :
+      (failed ? '恢复中' : (!sampled ? '待采样' : (quiet ? '等待远端更新' : '实时')))),
+    color: networkFailures > 0 || failed || stalled ? '#FF6B6B' :
       (sampled ? RDP_SESSION_CONTROL_ACCENT : RDP_SESSION_NEUTRAL_ACCENT),
     transport: gfxChannelConnected ? 'GFX' : 'GDI',
     frameAge: ageMs(lastRemoteUpdateAgeMs),

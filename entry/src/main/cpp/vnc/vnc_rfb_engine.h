@@ -69,7 +69,7 @@ public:
     std::string clipboardText() const;
     bool clipboardReady() const;
     void requestFrameRefresh();
-    void setRequestFps(int fps) { requestFps_.store(fps, std::memory_order_relaxed); }
+    void setRequestFps(int fps);
     SessionTrafficSnapshot trafficStats(uint64_t generation) const {
         return {state() == ConnectionState::CONNECTED, generation, transport_.receivedBytes(),
             transport_.sentBytes(), "vnc-transport-payload"};
@@ -119,6 +119,10 @@ private:
     bool sendFramebufferUpdateRequest(bool incremental, std::string& error,
                                       bool* pipelined = nullptr, bool orderedFull = false);
     bool receiveLoop(std::string& error);
+    bool receiveWithCaptureClock(std::string& error);
+    void runCaptureClock();
+    bool writeCaptureLocked(bool incremental, std::string& error);
+    uint64_t captureDeadlineMs() const;
     bool receiveFramebufferUpdate(bool& requestPipelined, std::string& error);
     bool receiveRawRectangle(int x, int y, int width, int height, std::string& error);
     bool receiveCopyRectangle(int x, int y, int width, int height, bool& missingSource, std::string& error);
@@ -192,6 +196,14 @@ private:
     mutable std::mutex framebufferRequestMutex_;
     VncMonitorRegion requestRegion_; // guarded by framebufferRequestMutex_
     bool needsFullRegion_ = true;
+    // A button can add one bounded area after an ordinary capture. Consecutive
+    // button edges must allow a selected-screen capture between such requests.
+    bool lastCaptureWasPointer_ = false; // guarded by framebufferRequestMutex_
+    uint64_t lastPointerRequestMs_ = 0;
+    int recentCaptureCostMs_ = 0; // protected by framebufferRequestMutex_
+    uint64_t lastRegularCaptureMs_ = 0;
+    std::atomic<uint64_t> lastPointerMotionMs_ {0};
+    std::atomic<uint64_t> slowCaptureUntilMs_ {0};
     // Full refreshes can supersede an unanswered incremental request. A
     // server may reply separately or coalesce both into a single update.
     uint64_t requestSerial_ = 0;
@@ -203,6 +215,12 @@ private:
     bool copyRectDisabled_ = false;
     unsigned copyRepairRequests_ = 0;
     std::condition_variable requestWake_;
+    // The reader arms at most one capture. A full request, resize or new
+    // screen invalidates it before the clock can write to the socket.
+    bool clockRunning_ = false;
+    bool captureArmed_ = false;
+    uint64_t armedRevision_ = 0;
+    uint64_t armedSerial_ = 0;
     std::atomic<int> requestFps_{30};
     bool negotiated33_ = false;
     int negotiatedMinor_ = 3;
@@ -212,11 +230,16 @@ private:
     uint64_t diagServerMessages_ = 0;
     std::chrono::steady_clock::time_point updateStart_{};
     int64_t updateZrleDecodeUs_ = 0;
+    int64_t updatePixelBytes_ = 0;
+    uint32_t updateCopyRects_ = 0;
     uint64_t diagFramebufferUpdates_ = 0;
     uint64_t diagFrames_ = 0;
     uint64_t diagTimeouts_ = 0;
     int effectiveEncoding_ = VncRfbProtocol::kRawEncoding;
     std::atomic<uint64_t> lastFramebufferRequestAtMs_ {0};
+    std::atomic<uint64_t> lastVisualInputMs_ {0};
+    std::atomic<uint64_t> updateHeaderMs_ {0};
+    std::atomic<uint64_t> lastCompleteUpdateMs_ {0};
     std::atomic<int> monitorCount_ {0};
     std::atomic<int> currentMonitor_ {-1};
     std::atomic<int> pendingMonitor_ {-1};

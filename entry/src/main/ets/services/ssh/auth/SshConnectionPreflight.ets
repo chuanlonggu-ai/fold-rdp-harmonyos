@@ -221,6 +221,9 @@ export class SshConnectionPreflight {
         } else {
           useKey = false; password = choice.password;
         }
+      } else if (!useKey && host.passwordConfigured && password.length === 0) {
+        password = await this.secret('SSH 登录密码',
+          host.username + '@' + host.host + ' 的已存密码暂不可读取。请输入本次连接的密码。');
       }
       const passphrase: string = useKey ? await this.keyPassphrase(key, storedPassphrase, '目标主机') : '';
       if (useKey) { password = ''; }

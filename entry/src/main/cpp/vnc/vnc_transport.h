@@ -30,7 +30,7 @@ struct VncTransportConfig {
     // It is normally the direct host or the selected gateway host.
     std::string serverName;
     bool tls = false;
-    bool systemVpn = false;
+    bool systemVpn = true;
     int connectTimeoutMs = 10000;
     std::string expectedCertificateFingerprintSha256;
     // Shared with the owning connection attempt so close/cancel can produce a
@@ -60,6 +60,7 @@ public:
     void interrupt(); // Wake I/O without releasing the worker-owned socket or SSL object.
     void close();
     bool isOpen() const;
+    bool hasCaptureRelay() const { return captureRelay_.load(std::memory_order_relaxed); }
     uint64_t receivedBytes() const { return received_.load(std::memory_order_relaxed); }
     uint64_t sentBytes() const { return sent_.load(std::memory_order_relaxed); }
 #if defined(RDP_NATIVE_CALLBACK_TESTING)
@@ -104,6 +105,7 @@ private:
     int interruptReadFd_ = -1;
     int interruptWriteFd_ = -1;
     int socketFd_ = -1;
+    std::atomic<bool> captureRelay_{false};
     bool tls_ = false;
     bool websocket_ = false;
     bool open_ = false;

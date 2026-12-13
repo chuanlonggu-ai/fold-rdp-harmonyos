@@ -505,6 +505,7 @@ if(RDP_BUILD_TESTS)
         vnc/vnc_rfb_engine.cpp
         vnc/vnc_adapter.cpp
         test/vnc_keymap_test.cpp
+        test/vnc_frame_presenter_test.cpp
         test/vnc_rfb_protocol_test.cpp
     )
     target_include_directories(rdp_native_tests PRIVATE

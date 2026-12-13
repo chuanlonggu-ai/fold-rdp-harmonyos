@@ -205,7 +205,7 @@ struct ConnectionConfig {
     bool        vncTls;
     bool        vncViewOnly;
     bool        vncClipboardEnabled;
-    std::string vncSecurityPolicy;  // secure_only | trusted_network | allow_plaintext
+    std::string vncSecurityPolicy;  // secure_only | system_vpn | backtopc (legacy trust policies use system networking)
     int         vncConnectTimeoutMs;
     int         vncAuthTimeoutMs;
     int         vncFirstFrameTimeoutMs;
@@ -257,6 +257,9 @@ struct VideoFrame {
     const RawFrameDamage* rawDamage = nullptr;
     uint64_t vncConnectionSerial = 0;
     bool vncMonitorFence = false;
+    int64_t vncHeaderWaitMs = -1;
+    int64_t vncPixelPayloadBytes = 0;
+    uint32_t vncCopyRects = 0;
     int64_t vncUpdateUs = 0; // FBU header through ready pixels, before presentation.
     int64_t vncZrleDecodeUs = 0; // Subset spent inflating and decoding ZRLE rectangles.
     const uint8_t* data;        // 编码后的帧数据

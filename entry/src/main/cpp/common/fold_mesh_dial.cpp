@@ -209,3 +209,13 @@ extern "C" __attribute__((visibility("default"))) int fold_mesh_dial(const char*
         return -1;
     }
 }
+
+
+extern "C" __attribute__((visibility("default"))) int fold_system_vpn_dial(
+        const char* host, uint16_t port, uint32_t timeoutMs) {
+    try {
+        return remotedesk::net::DialSystemVpn(host, port, timeoutMs, {}, nullptr);
+    } catch (...) {
+        return -1;
+    }
+}

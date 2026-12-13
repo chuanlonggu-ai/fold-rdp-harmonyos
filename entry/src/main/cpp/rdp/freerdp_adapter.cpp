@@ -1827,6 +1827,17 @@ struct FreeRdpAdapter::Impl {
     RemoteCursorStore       cursorStore;
     std::atomic<int64_t>    shutdownStartedUs {0};
     std::shared_ptr<RdpFramePump> framePump = std::make_shared<RdpFramePump>();
+
+    std::shared_ptr<RdpFramePump> currentFramePump() const {
+        return std::atomic_load(&framePump);
+    }
+
+    // Install a valid, stopped target before draining the old worker. UI
+    // refresh, paint and diagnostics can retain their exact target without
+    // waiting for EGL teardown or dereferencing a moved-out shared_ptr.
+    std::shared_ptr<RdpFramePump> replaceFramePump() {
+        return std::atomic_exchange(&framePump, std::make_shared<RdpFramePump>());
+    }
     RdpGraphicsLifecycle    graphicsLifecycle;
     std::shared_ptr<RdpDamageAccumulator> damageAccumulator {
         std::make_shared<RdpDamageAccumulator>()
@@ -1880,6 +1891,8 @@ struct FreeRdpAdapter::Impl {
     std::atomic<uint64_t>   networkCheckCount {0};
     std::atomic<uint64_t>   networkCheckFailures {0};
     std::atomic<uint64_t>   inputPostFailures {0};
+    std::atomic<bool>       remoteRefreshRequested {false};
+    std::atomic<uint64_t>   transportOwnerToken {0};
     int64_t                 lastRenderDiagUs = 0;
     std::atomic<uint64_t>   lastRenderBytes {0};
     int                     lastFrameWidth = 0;
@@ -2314,7 +2327,7 @@ struct FreeRdpAdapter::Impl {
                 "[RDP] input worker unavailable; presentation remains disabled [E-RDP-INPUT-WORKER]");
             return false;
         }
-        if (!framePump->start()) {
+        if (!currentFramePump()->start()) {
             stopInputQueueWorker(RdpShutdownDeadline::max());
             presentationEnabled.store(false, std::memory_order_release);
             OH_LOG_ERROR(LOG_APP,
@@ -2326,8 +2339,8 @@ struct FreeRdpAdapter::Impl {
         auto notifier = std::make_shared<RdpRedrawNotifier>();
         const auto retained = lifetime.lock();
         notifier->bind([retained]() {
-            if (retained && retained->impl_ && retained->impl_->framePump) {
-                retained->impl_->framePump->requestTransformRefresh();
+            if (retained && retained->impl_) {
+                retained->impl_->currentFramePump()->requestTransformRefresh();
             }
         });
         redrawNotifier = notifier;
@@ -2337,11 +2350,10 @@ struct FreeRdpAdapter::Impl {
         });
         if (redrawCallbackToken == 0) {
             redrawNotifier.reset();
-            auto pump = std::move(framePump);
+            auto pump = replaceFramePump();
             if (pump && !pump->stopWithin(std::chrono::milliseconds(500))) {
                 RdpFramePump::deferStopAndJoin(std::move(pump));
             }
-            framePump = std::make_shared<RdpFramePump>();
             stopInputQueueWorker(RdpShutdownDeadline::max());
             presentationEnabled.store(false, std::memory_order_release);
             OH_LOG_ERROR(LOG_APP,
@@ -2391,11 +2403,10 @@ struct FreeRdpAdapter::Impl {
         stopInputQueueWorker(deadline);
         traceShutdown("input-stop", "complete");
         traceShutdown("frame-pump-stop", "begin");
-        auto pump = std::move(framePump);
+        auto pump = replaceFramePump();
         if (pump && !pump->stopWithin(remainingRdpShutdownBudget(deadline))) {
             RdpFramePump::deferStopAndJoin(std::move(pump));
         }
-        framePump = std::make_shared<RdpFramePump>();
         traceShutdown("frame-pump-stop", "complete");
         damageAccumulator->clear();
     }
@@ -6061,6 +6072,7 @@ BOOL FreeRdpAdapter::cbPostConnect(freerdp* instance) {
     self->impl_->eventLoopBlockMaxUs.store(0, std::memory_order_release);
     self->impl_->eventLoopTicks.store(0, std::memory_order_release);
     self->impl_->networkCheckCount.store(0, std::memory_order_release);
+    self->impl_->remoteRefreshRequested.store(false);
     self->impl_->networkCheckFailures.store(0, std::memory_order_release);
     self->impl_->inputPostFailures.store(0, std::memory_order_release);
     self->impl_->lastRenderDiagUs = 0;
@@ -6148,7 +6160,7 @@ void FreeRdpAdapter::cbPostDisconnect(freerdp* instance) {
         OH_LOG_INFO(LOG_APP,
             "[RDP] ignore unowned post-disconnect presentation invalidation");
     }
-    self->impl_->framePump->invalidatePending();
+    self->impl_->currentFramePump()->invalidatePending();
     // The callback itself owns one admission lease.  Queue teardown on the
     // app-scope worker instead of calling closeAndWait here; otherwise this
     // callback would wait on its own lease for the full 500 ms budget.
@@ -6266,6 +6278,7 @@ BOOL FreeRdpAdapter::cbEndPaintWithExpectedToken(
         recordRemoteVideoFrame(renderBytes, w, h);
         const RdpPresentationTarget target =
             RendererNapi::GetActivePresentationTargetUnderOwnerLease(owner);
+        const auto paintPump = self->impl_->currentFramePump();
         const bool stagingAllowed =
             self->impl_->presentationEnabled.load(std::memory_order_acquire) &&
             target.generation != 0;
@@ -6273,14 +6286,14 @@ BOOL FreeRdpAdapter::cbEndPaintWithExpectedToken(
         const bool frameSizeChanged = self->impl_->lastFrameWidth != 0 &&
             (self->impl_->lastFrameWidth != w || self->impl_->lastFrameHeight != h);
         const bool forceFullDamage = self->impl_->forceNextFullFrame || frameSizeChanged ||
-            self->impl_->framePump->consumeFullResyncRequired();
+            paintPump->consumeFullResyncRequired();
         RdpDamageUpdateResult damageUpdate;
         if (stagingAllowed) {
             const int64_t copyBeginUs = steadyNowUs();
             damageUpdate = self->impl_->damageAccumulator->update(
                 data, size, w, h, stride, invalidX, invalidY, invalidW, invalidH,
                 target.generation, forceFullDamage);
-            self->impl_->framePump->recordCopy(
+            paintPump->recordCopy(
                 damageUpdate.copiedBytes, steadyNowUs() - copyBeginUs, steadyNowUs());
         }
 
@@ -6304,7 +6317,7 @@ BOOL FreeRdpAdapter::cbEndPaintWithExpectedToken(
                 submission.owner = owner;
                 submission.callbackUs = steadyNowUs() - callbackBeginUs;
                 submission.enqueuedAtUs = steadyNowUs();
-                queued = self->impl_->framePump->submitLatest(std::move(submission));
+                queued = paintPump->submitLatest(std::move(submission));
                 if (queued) {
                     ret = static_cast<int>(RdpPresentResult::Presented);
                 } else {
@@ -6316,7 +6329,7 @@ BOOL FreeRdpAdapter::cbEndPaintWithExpectedToken(
         }
 
         clearInvalid();
-        self->impl_->framePump->recordInvalid(
+        paintPump->recordInvalid(
             dirtyRect.valid ? static_cast<uint64_t>(dirtyRect.width) *
                 static_cast<uint64_t>(dirtyRect.height) : 0,
             steadyNowUs() - callbackBeginUs, steadyNowUs());
@@ -6334,13 +6347,13 @@ BOOL FreeRdpAdapter::cbEndPaintWithExpectedToken(
                 " renderCost=%{public}lldus interval=%{public}lldus adaptations=%{public}d mode=%{public}s bytes=%{public}llu"
                 " submitted=%{public}s",
                 self->impl_->paintCount.load(std::memory_order_acquire),
-                static_cast<int>(self->impl_->framePump->rendered()),
-                static_cast<int>(self->impl_->framePump->replaced()),
+                static_cast<int>(paintPump->rendered()),
+                static_cast<int>(paintPump->replaced()),
                 static_cast<long long>(sinceFirstMs),
                 ninvalid, invalidX, invalidY, invalidW, invalidH, w, h, stride, ret,
-                static_cast<long long>(self->impl_->framePump->lastWorkerCostUs()),
-                static_cast<long long>(self->impl_->framePump->targetIntervalUs()),
-                static_cast<int>(self->impl_->framePump->adaptationCount()),
+                static_cast<long long>(paintPump->lastWorkerCostUs()),
+                static_cast<long long>(paintPump->targetIntervalUs()),
+                static_cast<int>(paintPump->adaptationCount()),
                 dirtyPresentation ? "dirty" : "full",
                 static_cast<unsigned long long>(renderBytes),
                 queued ? "yes" : "no");
@@ -6435,17 +6448,16 @@ BOOL FreeRdpAdapter::cbDesktopResize(rdpContext* context) {
         "[RDP-RESIZE] begin epoch=%{public}llu size=%{public}dx%{public}d",
         static_cast<unsigned long long>(ticket.epoch), ticket.width, ticket.height);
     adapter->impl_->presentationEnabled.store(false, std::memory_order_release);
-    adapter->impl_->framePump->invalidatePending();
+    adapter->impl_->currentFramePump()->invalidatePending();
 
     bool resized = false;
     bool pumpStarted = false;
     {
         std::lock_guard<std::mutex> lifecycleLock(adapter->impl_->workerLifecycleMutex);
-        auto pump = std::move(adapter->impl_->framePump);
+        auto pump = adapter->impl_->replaceFramePump();
         if (pump && !pump->stopWithin(std::chrono::milliseconds(500))) {
             RdpFramePump::deferStopAndJoin(std::move(pump));
         }
-        adapter->impl_->framePump = std::make_shared<RdpFramePump>();
         if (!isRdpCallbackLeaseCurrent(callbackLease)) {
             adapter->impl_->graphicsLifecycle.completeResize(ticket.epoch, false);
             return FALSE;
@@ -6457,7 +6469,7 @@ BOOL FreeRdpAdapter::cbDesktopResize(rdpContext* context) {
             adapter->impl_->lastFrameHeight = 0;
             adapter->impl_->lastRenderBytes.store(0, std::memory_order_release);
             adapter->impl_->forceNextFullFrame = true;
-            pumpStarted = adapter->impl_->framePump->start();
+            pumpStarted = adapter->impl_->currentFramePump()->start();
         }
     }
 
@@ -6619,8 +6631,14 @@ void FreeRdpAdapter::stopEventLoop(RdpShutdownDeadline deadline) {
 
 void FreeRdpAdapter::processEventLoop() {
     HANDLE handles[64];
-    bool transportEnded = false;
-    constexpr DWORD kInvalidHandleIndex = static_cast<DWORD>(-1);
+    const auto ownerToken = impl_->transportOwnerToken.load();
+    const auto generation = impl_->sessionGeneration.load();
+    if (impl_->stopRequested.load() || getState() == ConnectionState::ERROR ||
+        !impl_->networkRecovery.isCurrent(ownerToken)) return;
+    impl_->setState(ConnectionState::CONNECTED, "RDP session established (FreeRDP)");
+    std::string failure;
+    int64_t lastRefreshUs = 0;
+    bool retryable = false;
     constexpr DWORD kHandleCapacity = 64;
 
     // FreeRDP exposes its input message queue as the supported cross-thread
@@ -6632,24 +6650,26 @@ void FreeRdpAdapter::processEventLoop() {
     auto processInputQueue = [this]() {
         std::lock_guard<std::mutex> lock(impl_->instanceMutex);
         if (!instance_ || !instance_->context || !instance_->input) {
-            return;
+            return false;
         }
         wMessageQueue* queue = freerdp_get_message_queue(
             instance_, FREERDP_INPUT_MESSAGE_QUEUE);
         if (!queue) {
-            return;
+            return false;
         }
         wMessage message{};
-        while (MessageQueue_Peek(queue, &message, TRUE)) {
+        // A large paste must yield to server updates and disconnect signals.
+        for (unsigned n = 0; n < 64 && MessageQueue_Peek(queue, &message, TRUE); ++n) {
+            BOOL sent = TRUE;
             switch (message.id) {
                 case FREERDP_INPUT_KEYBOARD_EVENT:
-                    (void)freerdp_input_send_keyboard_event(
+                    sent = freerdp_input_send_keyboard_event(
                         instance_->input,
                         static_cast<UINT16>(reinterpret_cast<uintptr_t>(message.wParam)),
                         static_cast<UINT8>(reinterpret_cast<uintptr_t>(message.lParam)));
                     break;
                 case FREERDP_INPUT_UNICODE_KEYBOARD_EVENT:
-                    (void)freerdp_input_send_unicode_keyboard_event(
+                    sent = freerdp_input_send_unicode_keyboard_event(
                         instance_->input,
                         static_cast<UINT16>(reinterpret_cast<uintptr_t>(message.wParam)),
                         static_cast<UINT16>(reinterpret_cast<uintptr_t>(message.lParam)));
@@ -6675,7 +6695,7 @@ void FreeRdpAdapter::processEventLoop() {
                             event.geometryHeight, buttonRelease, x, y)) {
                         break;
                     }
-                    (void)freerdp_input_send_mouse_event(
+                    sent = freerdp_input_send_mouse_event(
                         instance_->input, event.flags,
                         static_cast<UINT16>(x), static_cast<UINT16>(y));
                     break;
@@ -6691,15 +6711,15 @@ void FreeRdpAdapter::processEventLoop() {
                     break;
                 }
                 case FREERDP_INPUT_KEYBOARD_PAUSE_EVENT:
-                    (void)freerdp_input_send_keyboard_pause_event(instance_->input);
+                    sent = freerdp_input_send_keyboard_pause_event(instance_->input);
                     break;
                 case FREERDP_INPUT_SYNCHRONIZE_EVENT:
-                    (void)freerdp_input_send_synchronize_event(
+                    sent = freerdp_input_send_synchronize_event(
                         instance_->input,
                         static_cast<UINT32>(reinterpret_cast<uintptr_t>(message.wParam)));
                     break;
                 case FREERDP_INPUT_FOCUS_IN_EVENT:
-                    (void)freerdp_input_send_focus_in_event(
+                    sent = freerdp_input_send_focus_in_event(
                         instance_->input,
                         static_cast<UINT16>(reinterpret_cast<uintptr_t>(message.wParam)));
                     break;
@@ -6709,8 +6729,10 @@ void FreeRdpAdapter::processEventLoop() {
                         message.id);
                     break;
             }
+            if (!sent) return false;
             message = {};
         }
+        return true;
     };
 
     auto processDisplayControlQueue = [this]() {
@@ -6796,93 +6818,110 @@ void FreeRdpAdapter::processEventLoop() {
         impl_->eventLoopTicks.fetch_add(1, std::memory_order_relaxed);
     };
 
-    while (eventLoopRunning_.load(std::memory_order_acquire)) {
+    while (eventLoopRunning_.load(std::memory_order_acquire) && !impl_->stopRequested.load()) {
         processDisplayControlQueue();
-        DWORD networkCount = 0;
-        DWORD handleCount = 0;
-        DWORD inputHandleIndex = kInvalidHandleIndex;
         HANDLE inputEvent = nullptr;
+        DWORD networkCount = 0;
         {
-            // The disconnect path stops and joins this event worker before it
-            // can free the FreeRDP instance.  Only hold the instance lease
-            // while building the handle list; never hold it during the wait.
             std::lock_guard<std::mutex> lock(impl_->instanceMutex);
             if (!instance_ || !instance_->context) {
+                failure = "RDP connection context ended";
                 break;
             }
-            networkCount = freerdp_get_event_handles(
-                instance_->context, handles, kHandleCapacity - 1);
-            handleCount = networkCount;
-            inputEvent = freerdp_get_message_queue_event_handle(
-                instance_, FREERDP_INPUT_MESSAGE_QUEUE);
-            if (inputEvent && handleCount < kHandleCapacity) {
-                inputHandleIndex = handleCount;
-                handles[handleCount++] = inputEvent;
+            auto* context = instance_->context;
+            networkCount = freerdp_get_event_handles(context, handles, kHandleCapacity - 1);
+            if (!networkCount || networkCount >= kHandleCapacity) {
+                failure = "RDP transport returned no usable event handles";
+                break;
+            }
+            inputEvent = freerdp_get_message_queue_event_handle(instance_, FREERDP_INPUT_MESSAGE_QUEUE);
+            if (inputEvent) handles[networkCount] = inputEvent;
+            if (steadyNowUs() - lastRefreshUs >= 500000 && impl_->remoteRefreshRequested.exchange(false) && context->update && context->update->RefreshRect &&
+                freerdp_settings_get_bool(context->settings, FreeRDP_RefreshRect)) {
+                lastRefreshUs = steadyNowUs();
+                const auto width = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopWidth);
+                const auto height = freerdp_settings_get_uint32(context->settings, FreeRDP_DesktopHeight);
+                if (width && height && width <= 65535 && height <= 65535) {
+                    const RECTANGLE_16 area{0, 0, static_cast<UINT16>(width-1), static_cast<UINT16>(height-1)};
+                    if (!context->update->RefreshRect(context, 1, &area)) {
+                        failure = "RDP could not send the desktop refresh request";
+                        retryable = freerdp_get_last_error(context) == FREERDP_ERROR_CONNECT_TRANSPORT_FAILED;
+                        break;
+                    }
+                }
             }
         }
 
-        if (handleCount == 0) {
-            usleep(10000); // 10ms
-            markEventLoopTick();
-            continue;
-        }
-
-        const DWORD ret = WaitForMultipleObjects(handleCount, handles, FALSE, 50);
-        if (!eventLoopRunning_.load(std::memory_order_acquire)) {
+        const DWORD count = networkCount + (inputEvent ? 1 : 0);
+        const DWORD result = WaitForMultipleObjects(count, handles, FALSE, 50);
+        if (!eventLoopRunning_.load() || impl_->stopRequested.load()) break;
+        markEventLoopTick();
+        if (result == WAIT_TIMEOUT) continue;
+        if (result >= WAIT_OBJECT_0 + count) {
+            failure = "RDP event wait failed";
             break;
         }
-        if (ret == WAIT_FAILED) {
-            OH_LOG_WARN(LOG_APP, "[RDP] WaitForMultipleObjects failed; retrying event loop");
-            usleep(1000);
-            markEventLoopTick();
-            continue;
-        }
-
-        const bool inputReady = inputEvent &&
-            (ret == WAIT_OBJECT_0 + inputHandleIndex ||
-             WaitForSingleObject(inputEvent, 0) == WAIT_OBJECT_0);
-        if (inputReady) {
-            // Input is intentionally drained before network/GDI callbacks so
-            // a click cannot sit behind a burst of paint work already queued
-            // by the server.
-            processInputQueue();
-        }
-
-        const bool networkReady = ret >= WAIT_OBJECT_0 &&
-            ret < WAIT_OBJECT_0 + networkCount;
-        if (networkReady) {
-            const int64_t checkBeginUs = steadyNowUs();
-            bool checkOk = false;
+        if (inputEvent && (result == WAIT_OBJECT_0 + networkCount ||
+            WaitForSingleObject(inputEvent, 0) == WAIT_OBJECT_0) && !processInputQueue()) {
+            failure = "RDP input transport ended";
             {
                 std::lock_guard<std::mutex> lock(impl_->instanceMutex);
-                checkOk = instance_ && instance_->context &&
-                    freerdp_check_event_handles(instance_->context);
+                retryable = instance_ && instance_->context &&
+                    freerdp_get_last_error(instance_->context) == FREERDP_ERROR_CONNECT_TRANSPORT_FAILED;
             }
-            const int64_t checkElapsedUs = steadyNowUs() - checkBeginUs;
-            impl_->networkCheckCount.fetch_add(1, std::memory_order_relaxed);
-            updateAtomicMax(impl_->eventLoopBlockMaxUs, checkElapsedUs);
-            if (!checkOk) {
-                impl_->networkCheckFailures.fetch_add(1, std::memory_order_relaxed);
-                OH_LOG_WARN(LOG_APP,
-                    "[RDP] freerdp_check_event_handles returned false, stopping event loop");
-                eventLoopRunning_.store(false, std::memory_order_release);
-                transportEnded = true;
-                break;
+            impl_->inputPostFailures.fetch_add(1);
+            break;
+        }
+        if (result >= WAIT_OBJECT_0 + networkCount) continue;
+
+        const int64_t begin = steadyNowUs();
+        {
+            std::lock_guard<std::mutex> lock(impl_->instanceMutex);
+            if (!instance_ || !instance_->context) {
+                failure = "RDP connection context ended";
+            } else if (!freerdp_check_event_handles(instance_->context)) {
+                const DWORD code = freerdp_get_last_error(instance_->context);
+                retryable = code == FREERDP_ERROR_CONNECT_TRANSPORT_FAILED || code == FREERDP_ERROR_SUCCESS;
+                failure = code ? freerdpErrorMessage(code, freerdpErrorName(code)) : "RDP transport ended";
             }
         }
-        markEventLoopTick();
+        impl_->networkCheckCount.fetch_add(1);
+        updateAtomicMax(impl_->eventLoopBlockMaxUs, steadyNowUs() - begin);
+        if (!failure.empty()) break;
     }
-    if (transportEnded && !impl_->stopRequested.load(std::memory_order_acquire) &&
-        getState() == ConnectionState::CONNECTED) {
-        const std::string pendingError = impl_->takePendingErrorInfo();
-        if (!pendingError.empty()) {
-            // ErrorInfo is promoted only after the actual FreeRDP event loop
-            // has ended.  This prevents a benign 0x01 advisory from opening a
-            // false graphics failure dialog over a live connection.
-            impl_->setState(ConnectionState::ERROR, pendingError);
+
+    if (failure.empty() || impl_->stopRequested.load() || getState() == ConnectionState::ERROR ||
+        !impl_->networkRecovery.isCurrent(ownerToken) || impl_->sessionGeneration.load() != generation) return;
+    eventLoopRunning_.store(false);
+    impl_->networkCheckFailures.fetch_add(1);
+    const auto serverReason = impl_->takePendingErrorInfo();
+    if (serverReason.empty() && retryable) {
+        bool reusable;
+        {
+            std::lock_guard<std::mutex> lock(impl_->configMutex);
+            reusable = RdpReconnectCredentialPolicy::canRetryDroppedTransport(impl_->config);
+        }
+        if (reusable) {
+            const auto action = impl_->networkRecovery.onTransportLoss(ownerToken, steadyNowUs()/1000);
+            if (action.accepted) {
+                scheduleRecovery(action);
+                return;
+            }
+        }
+    }
+    impl_->networkActionGate.runIfCurrent(impl_->networkRecovery, ownerToken, false, [&] {
+        if (impl_->stopRequested.load() || impl_->sessionGeneration.load() != generation) return;
+        const auto retired = impl_->networkRecovery.retireIfCurrent(ownerToken);
+        if (!retired) return;
+        {
+            std::lock_guard<std::mutex> lock(impl_->configMutex);
+            RdpReconnectCredentialPolicy::clearIfStillRetired(impl_->config, impl_->networkRecovery, retired);
+        }
+        impl_->setState(ConnectionState::ERROR, serverReason.empty() ?
+            failure + " [E-RDP-SESSION-ENDED]" : serverReason);
+        if (impl_->sessionGeneration.load() == generation && impl_->networkRecovery.isRetired(retired))
             queuePostDisconnectTeardown();
-        }
-    }
+    });
 }
 
 // ---- 构造/析构 ----
@@ -7087,7 +7126,6 @@ void FreeRdpAdapter::mountDriveAfterConnected(const std::string& driveName,
         OH_LOG_INFO(LOG_APP,
                     "[RDP] redirected drive registered, server acceptance pending: \\\\tsclient\\%{public}s drivePathId=%{public}s id=%{public}u",
                     driveName.c_str(), drivePathId.c_str(), driveId);
-        impl_->setState(ConnectionState::CONNECTED, "RDP session established; drive registration sent, acceptance pending");
     } else {
         if (!impl_->publishRdpDriveUnavailable(generation, "drive_unavailable")) {
             return;
@@ -7096,7 +7134,6 @@ void FreeRdpAdapter::mountDriveAfterConnected(const std::string& driveName,
         OH_LOG_WARN(LOG_APP,
                     "[RDP] redirected drive async mount unavailable rc=%{public}u name=%{public}s drivePathId=%{public}s",
                     driveRc, driveName.c_str(), drivePathId.c_str());
-        impl_->setState(ConnectionState::CONNECTED, "RDP session established; drive redirection unavailable");
     }
 }
 
@@ -7313,7 +7350,7 @@ void FreeRdpAdapter::cleanupInstance(
         OH_LOG_INFO(LOG_APP,
             "[RDP] ignore unowned cleanup presentation invalidation");
     }
-    impl_->framePump->invalidatePending();
+    impl_->currentFramePump()->invalidatePending();
     impl_->stopSessionWorkers(deadline);
     {
         std::lock_guard<std::mutex> displayLock(impl_->displayControlMutex);
@@ -7965,6 +8002,7 @@ int FreeRdpAdapter::connectInternal(
         RdpReconnectCredentialPolicy::replace(
             impl_->config, normalizedConfig);
     }
+    impl_->transportOwnerToken.store(impl_->networkRecovery.ownerToken());
     impl_->connecting = true;
     impl_->stopRequested = false;
     const std::shared_ptr<Render::CallbackAdmissionContext> oldAudioAdmission =
@@ -7979,7 +8017,7 @@ int FreeRdpAdapter::connectInternal(
             : ConnectionState::RECONNECTING,
         networkActionToken == 0
             ? "Connecting..."
-            : "RDP network changed; resolving the endpoint again");
+            : "RDP is reconnecting and resolving the endpoint again");
     if (networkActionToken != 0 &&
         !impl_->networkRecovery.isCurrent(networkActionToken, true)) {
         return -125;
@@ -8377,7 +8415,7 @@ void FreeRdpAdapter::connectThreadFunc(
     if ((standardSecurityEnabled || cfg.rdpAllowLegacyTls) &&
         (route.endpointMode != RdpEndpointMode::DirectRdp ||
          !RdpTransportTraffic::RequireProtectedTarget(instance_->context, route.targetHost, route.targetPort))) {
-        impl_->setState(ConnectionState::ERROR, "旧版 RDP 安全模式需要通过 BackToPC 直连已授权的目标设备。");
+        impl_->setState(ConnectionState::ERROR, "旧版 RDP 安全模式需要当前组网提供到目标设备的受保护直连。");
         cleanupAttempt();
         impl_->connecting = false;
         return;
@@ -8715,6 +8753,7 @@ void FreeRdpAdapter::connectThreadFunc(
         impl_->connecting = false;
         return;
     }
+    impl_->clearPendingErrorInfo();
     if (!startEventLoop()) {
         impl_->stopRequested.store(true, std::memory_order_release);
         impl_->setState(ConnectionState::ERROR,
@@ -8742,11 +8781,6 @@ void FreeRdpAdapter::connectThreadFunc(
         OH_LOG_WARN(LOG_APP, "[RDP] connection reached ERROR before CONNECTED publish");
         return;
     }
-    // ErrorInfo received during negotiation is folded into the connect result
-    // above.  A successful session starts with a clean advisory slot so an
-    // old code cannot be promoted after a later, unrelated transport stop.
-    impl_->clearPendingErrorInfo();
-    impl_->setState(ConnectionState::CONNECTED, "RDP session established (FreeRDP)");
     impl_->connecting = false;
     OH_LOG_INFO(LOG_APP, "[RDP] ✓ FreeRDP session: %{public}s:%{public}d (user=%{public}s)",
                 logHost.c_str(), port, logUser.c_str());
@@ -8805,7 +8839,7 @@ void FreeRdpAdapter::disconnectInternal(bool publishDisconnected) {
         OH_LOG_INFO(LOG_APP,
             "[RDP] ignore unowned disconnect presentation invalidation");
     }
-    impl_->framePump->invalidatePending();
+    impl_->currentFramePump()->invalidatePending();
 
     impl_->stopSessionWorkers(deadline);
 
@@ -8864,9 +8898,11 @@ void FreeRdpAdapter::onNetworkChanged(
     bool available, uint64_t networkGeneration) {
     const RdpNetworkRecoveryAction action =
         impl_->networkRecovery.onNetworkChanged(available, networkGeneration);
-    if (!action.accepted) {
-        return;
-    }
+    scheduleRecovery(action);
+}
+
+void FreeRdpAdapter::scheduleRecovery(const RdpNetworkRecoveryAction& action) {
+    if (!action.accepted) return;
     // Wake a waiter owned by the previous action token. It will observe the
     // token change and leave without publishing state or starting transport.
     impl_->interruptTeardownRetirementWait();
@@ -8959,7 +8995,7 @@ void FreeRdpAdapter::onNetworkChanged(
                     retained->impl_->setState(
                         ConnectionState::RECONNECTING,
                         action.reconnectNow
-                            ? "RDP network changed; resolving the endpoint again"
+                            ? "RDP is reconnecting and resolving the endpoint again"
                             : "RDP is waiting for the default network");
                     // State callbacks may synchronously request an explicit
                     // connect/disconnect. Revalidate before transport teardown.
@@ -9040,8 +9076,7 @@ void FreeRdpAdapter::onNetworkChanged(
                         retained->impl_->configMutex);
                     reconnectConfig = retained->impl_->config;
                 }
-                if (RdpReconnectCredentialPolicy::requiresUserResubmission(
-                        reconnectConfig)) {
+                if (!RdpReconnectCredentialPolicy::canRetryDroppedTransport(reconnectConfig)) {
                     const uint64_t retirementToken = retained->impl_
                         ->networkRecovery.retireConnectionOwner();
                     retained->impl_->interruptTeardownRetirementWait();
@@ -9054,8 +9089,7 @@ void FreeRdpAdapter::onNetworkChanged(
                     }
                     retained->impl_->setState(
                         ConnectionState::ERROR,
-                        "RDP network changed; Restricted Admin credentials "
-                        "must be submitted again [E-RDP-NETWORK-REAUTH]");
+                        "RDP 连接中断，请重新确认本次连接的身份或证书 [E-RDP-NETWORK-REAUTH]");
                     return;
                 }
 
@@ -9129,9 +9163,11 @@ ConnectionState FreeRdpAdapter::getState() {
 }
 
 void FreeRdpAdapter::requestFrameRefresh() {
+    if (eventLoopRunning_.load() && !impl_->stopRequested.load()) impl_->remoteRefreshRequested.store(true);
     if (!impl_->presentationEnabled.load(std::memory_order_acquire)) {
         return;
     }
+    const auto refreshPump = impl_->currentFramePump();
     const Render::DecoderSessionIdentity owner = impl_->ownerSnapshot();
     const RdpPresentationTarget target = owner.valid() ?
         RendererNapi::GetActivePresentationTarget(owner) :
@@ -9149,7 +9185,7 @@ void FreeRdpAdapter::requestFrameRefresh() {
     submission.damageSource = impl_->damageAccumulator;
     submission.owner = owner;
     submission.enqueuedAtUs = steadyNowUs();
-    if (!impl_->framePump->submitLatest(std::move(submission))) {
+    if (!refreshPump->submitLatest(std::move(submission))) {
         OH_LOG_WARN(LOG_APP, "[RDP] requestFrameRefresh skipped: frame pump unavailable");
     }
 }
@@ -9257,17 +9293,7 @@ RdpRenderStats FreeRdpAdapter::getRdpRenderStats() {
     if (!impl_) {
         return stats;
     }
-    // cbDesktopResize replaces the shared_ptr under workerLifecycleMutex.
-    // Copy a lifetime-stable snapshot under the same mutex before sampling;
-    // renderMutex protects render counters, not the shared_ptr object itself.
-    std::shared_ptr<RdpFramePump> framePump;
-    {
-        std::lock_guard<std::mutex> lifecycleLock(impl_->workerLifecycleMutex);
-        framePump = impl_->framePump;
-    }
-    if (!framePump) {
-        return stats;
-    }
+    const auto framePump = impl_->currentFramePump();
     std::lock_guard<std::mutex> lock(impl_->renderMutex);
     stats.paintCount = impl_->paintCount.load(std::memory_order_acquire);
     stats.renderedPaintCount = static_cast<int>(framePump->rendered());
@@ -9414,6 +9440,12 @@ bool FreeRdpAdapter::acknowledgeRdpInputGeometry(uint64_t epoch, int width, int 
         graphics.desktopWidth != width || graphics.desktopHeight != height) {
         return false;
     }
+    // A completed GDI resize can precede the first successful swap. Only
+    // the current resize pump can establish which desktop is visible.
+    if (!impl_->inputGeometryFence.snapshot().ready) {
+        auto pump = impl_->currentFramePump();
+        if (!pump || !pump->hasPresentedDesktop(width, height)) return false;
+    }
     const bool acknowledged = impl_->inputGeometryFence.acknowledge(
         epoch, width, height);
     if (acknowledged) {
@@ -9529,6 +9561,7 @@ bool FreeRdpAdapter::presentCachedBackgroundFrame() {
     if (!impl_) {
         return false;
     }
+    const auto cachePump = impl_->currentFramePump();
     const Render::DecoderSessionIdentity owner = impl_->ownerSnapshot();
     const RdpPresentationTarget target = owner.valid() ?
         RendererNapi::GetActivePresentationTarget(owner) :
@@ -9546,7 +9579,7 @@ bool FreeRdpAdapter::presentCachedBackgroundFrame() {
         const RdpDamageUpdateResult update = impl_->damageAccumulator->update(
             snapshot.data.data(), snapshot.data.size(), snapshot.width, snapshot.height,
             snapshot.stride, 0, 0, snapshot.width, snapshot.height, target.generation, true);
-        impl_->framePump->recordCopy(
+        cachePump->recordCopy(
             update.copiedBytes, steadyNowUs() - copyBeginUs, steadyNowUs());
         if (!update.accepted) {
             return false;
@@ -9556,7 +9589,7 @@ bool FreeRdpAdapter::presentCachedBackgroundFrame() {
     submission.damageSource = impl_->damageAccumulator;
     submission.owner = owner;
     submission.enqueuedAtUs = steadyNowUs();
-    return impl_->framePump->submitLatest(std::move(submission));
+    return cachePump->submitLatest(std::move(submission));
 }
 
 // ---- 输入事件 ----
@@ -10406,7 +10439,7 @@ int FreeRdpAdapter::connectInternal(
             : ConnectionState::RECONNECTING,
         networkActionToken == 0
             ? "Connecting..."
-            : "RDP network changed; resolving the endpoint again");
+            : "RDP is reconnecting and resolving the endpoint again");
     if (networkActionToken != 0 &&
         !impl_->networkRecovery.isCurrent(networkActionToken, true)) {
         return -125;

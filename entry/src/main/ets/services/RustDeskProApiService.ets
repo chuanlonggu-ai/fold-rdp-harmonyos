@@ -1,3 +1,4 @@
+import { FoldMeshDialService } from './FoldMeshDialService';
 import { http } from '@kit.NetworkKit';
 import rdpnapi from 'librdpnapi.so';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -56,6 +57,7 @@ export class RustDeskProApiService {
     body: string): Promise<RustDeskProWireResponse> {
     if (baseUrl.startsWith('http://')) {
       // Only the native worker can send these bytes, after fold_mesh_dial authenticates the peer stream.
+      FoldMeshDialService.install();
       const response = await rdpnapi.rustDeskProMeshRequest(baseUrl, path, method.toString(), token, body);
       return { status: response.status, body: response.body };
     }

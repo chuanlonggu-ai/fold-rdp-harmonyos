@@ -18011,6 +18011,13 @@ struct SshTerminal {
     return isDirectory ? '文件夹' : this.formatFileSize(size);
   }
 
+  private sftpFileRowKey(location: string, entry: SftpFileEntry | SshLocalFileEntry): string {
+    // ArkUI retains the row and its onSelect closure when a ForEach key matches.
+    // A refreshed identity must replace both the displayed size and the selected metadata.
+    return JSON.stringify([location, entry.name, entry.size.toString(), entry.mtime.toString(),
+      entry.mode.toString(), String(entry.isDirectory), String(entry.isSymbolicLink), String(entry.isSpecialFile)]);
+  }
+
   /** The phone's list height inside its content-sized sheet. */
   private sftpPhoneListHeight(): number {
     const page: number = this.shellAreaH > 0 ? this.shellAreaH : 720;
@@ -18378,7 +18385,7 @@ struct SshTerminal {
                   } })
               }
               .transition(TransitionEffect.OPACITY.animation({ duration: 180 }))
-            }, (entry: SftpFileEntry): string => entry.path)
+            }, (entry: SftpFileEntry): string => this.sftpFileRowKey(entry.path, entry))
           }.width('100%').height('100%').scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
         }
       }
@@ -18444,7 +18451,7 @@ struct SshTerminal {
                   } })
               }
               .transition(TransitionEffect.OPACITY.animation({ duration: 180 }))
-            }, (entry: SshLocalFileEntry) => entry.uri)
+            }, (entry: SshLocalFileEntry): string => this.sftpFileRowKey(entry.uri, entry))
           }.width('100%').height('100%').scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
         }
       }
@@ -18525,7 +18532,7 @@ struct SshTerminal {
                   onOpen: (): void => { this.openSftpRemoteEntry(entry); } })
               }
               .transition(TransitionEffect.OPACITY.animation({ duration: 180 }))
-            }, (entry: SftpFileEntry) => entry.path)
+            }, (entry: SftpFileEntry): string => this.sftpFileRowKey(entry.path, entry))
           }.width('100%').height('100%').scrollBar(BarState.Auto).edgeEffect(EdgeEffect.Spring)
         }
       }
@@ -18863,6 +18870,7 @@ struct SshTerminal {
       } else {
         this.SftpPhoneLegacySheet(rootSheetMountToken)
       }
+      this.SftpDropHint()
     }
     .width('100%')
     .height(this.sftpPadPcLayout() ? '100%' : 'auto')
@@ -18872,7 +18880,6 @@ struct SshTerminal {
       if (this.sftpPadPcLayout()) { this.handleSftpRootSheetAppear(rootSheetMountToken); }
     })
     // Files dragged from the system file manager upload to the current directory, as they did in the tab.
-    .overlay(this.SftpDropHint())
     .allowDrop(rootSheetMountToken > 0 && this.sftpLocalProvider.snapshot().plan.supportsExternalDrag
       ? [uniformTypeDescriptor.UniformDataType.FILE] : [])
     .onDragEnter((_event: DragEvent): void => { this.sftpDropHoverActive = true; })

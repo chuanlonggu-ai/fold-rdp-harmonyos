@@ -1,4 +1,3 @@
-import { FoldMeshDialService } from '../services/FoldMeshDialService';
 import { AbilityConstant, bundleManager, UIAbility, Want, wantConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -34,7 +33,6 @@ export default class RemoteSessionAbility extends UIAbility {
   private diagnosticLifecycleGeneration: number = 0;
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    FoldMeshDialService.install();
     const raw: Object | undefined = want.parameters?.['sessionWindowId'];
     const id: string = typeof raw === 'string' ? raw.trim() : '';
     const record: RemoteSessionWindowRecord | null =

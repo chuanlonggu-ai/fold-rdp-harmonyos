@@ -8,6 +8,8 @@ extern "C" {
 
 /* Worker threads only. The caller owns the blocking connected stream fd. */
 int fold_mesh_dial(const char* host, uint16_t port, uint32_t timeout_ms);
+// Provider-independent route used by desktop protocols that need a protected stream.
+int fold_system_vpn_dial(const char* host, uint16_t port, uint32_t timeout_ms);
 
 #ifdef __cplusplus
 }
@@ -24,6 +26,6 @@ int Dial(const char* host, uint16_t port, uint32_t timeoutMs, const std::functio
          std::string* failure = nullptr);
 int DialVnc(const char* host, uint16_t port, uint32_t timeoutMs, const std::function<bool()>& cancelled,
             bool systemVpn, std::string* failure);
-std::string ProbeVncBanner(const char* host, uint16_t port, uint32_t timeoutMs, bool systemVpn = false);
+std::string ProbeVncBanner(const char* host, uint16_t port, uint32_t timeoutMs, bool systemVpn = true);
 }
 #endif

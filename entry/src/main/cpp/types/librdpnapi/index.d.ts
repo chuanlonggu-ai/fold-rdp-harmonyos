@@ -1076,6 +1076,9 @@ export interface RdpDisplayLayoutResult {
 }
 
 export interface RustDeskDiagnosticsSnapshot {
+  vncHeaderWaitMs?: number;
+  vncPixelPayloadBytes?: number;
+  vncCopyRects?: number;
   vncUpdateUs?: number;
   vncZrleUs?: number;
   vncPresentUs?: number;

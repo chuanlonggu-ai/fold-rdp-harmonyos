@@ -40,6 +40,7 @@ class FreeRdpAdapter;
 
 #ifdef USE_REAL_FREERDP
 class RdpTeardownReservations;
+struct RdpNetworkRecoveryAction;
 
 /**
  * FreeRDP 3.x 自定义上下文 — 在 rdpContext 后嵌入 adapter 回指针
@@ -247,6 +248,7 @@ private:
     freerdp*  instance_ = nullptr;
     std::atomic<bool> eventLoopRunning_ {false};
 
+    void scheduleRecovery(const RdpNetworkRecoveryAction& action);
     bool startEventLoop();
     void stopEventLoop(std::chrono::steady_clock::time_point deadline);
     void processEventLoop();

@@ -56,6 +56,12 @@ public:
         return clearIfStillRetired(config, policy, retirementToken);
     }
 
+    static bool canRetryDroppedTransport(const ConnectionConfig& config) {
+        return !requiresUserResubmission(config) && !config.rdpCertificateAllowUnpinnedOnce &&
+            !config.rdpCertificateAllowTimeAnomalyOnce && !config.rdpGatewayCertificateAllowUnpinnedOnce &&
+            !config.rdpGatewayCertificateAllowTimeAnomalyOnce;
+    }
+
     static bool requiresUserResubmission(const ConnectionConfig& config) {
         return config.rdpAuthMode == RdpAuthenticationMode::RestrictedAdmin;
     }

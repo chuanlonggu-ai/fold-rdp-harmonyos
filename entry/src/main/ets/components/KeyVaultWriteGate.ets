@@ -7,6 +7,8 @@ import { buildDark, buildLight, Palette } from '../common/Theme';
 export struct KeyVaultWriteGate {
   @BuilderParam content: () => void;
   onClose: () => void = (): void => {};
+  unlockTitle: string = '解锁密钥库';
+  purpose: string = 'SSH 私钥和 2FA 密钥均加密保存。完成后将继续添加。';
   @StorageProp('currentTheme') theme: string = 'light';
   @StorageProp('accentColor') accentColor: string = '#007DFF';
   @State configured: boolean = false;
@@ -69,9 +71,9 @@ export struct KeyVaultWriteGate {
         this.content()
       } else {
         Column({ space: 12 }) {
-          Text(this.configured ? '解锁密钥库' : '设置密钥库主密码')
+          Text(this.configured ? this.unlockTitle : '设置密钥库主密码')
             .fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.pal().text)
-          Text('SSH 私钥和 2FA 密钥均加密保存。完成后将继续添加。')
+          Text(this.purpose)
             .fontSize(14).fontColor(this.pal().text2)
           TextInput({ placeholder: '输入主密码', text: this.password })
             .type(InputType.Password).onChange((v: string): void => { this.password = v; })

@@ -64,6 +64,7 @@ public:
 
     uint64_t submitted() const;
     uint64_t rendered() const;
+    bool hasPresentedDesktop(int width, int height) const;
     uint64_t replaced() const;
     uint64_t rejected() const;
 
@@ -87,6 +88,8 @@ private:
     bool transformRefreshRequested_ = false;
     uint64_t transformRefreshSequence_ = 0;
     uint64_t pumpGeneration_ = 0;
+    int presentedWidth_ = 0;
+    int presentedHeight_ = 0;
     Render::DecoderSessionIdentity owner_;
     RdpFrameSubmission frame_;
     RdpPresentationMetrics metrics_;

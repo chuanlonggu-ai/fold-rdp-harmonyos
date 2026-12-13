@@ -13,11 +13,16 @@ function containsPage(pages: ReleaseNotePage[], id: string): boolean {
 export default function releaseNotesRegistryTest(): void {
   describe('ReleaseNotesRegistry', (): void => {
     it('lists_the_current_fold_release_notes', 0, (): void => {
-      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.25');
+      expect(CURRENT_RELEASE_VERSION).assertEqual('1.2.30');
       const pages: ReleaseNotePage[] = pagesForReleasedVersion(CURRENT_RELEASE_VERSION);
       expect(pages.length).assertEqual(1);
       expect(currentReleasePageCount()).assertEqual(1);
-      expect(pages[0].id).assertEqual('vault-save');
+      expect(pages[0].id).assertEqual('vnc-lossless-relay');
+      expect(pagesForReleasedVersion('1.2.29')[0].id).assertEqual('vnc-pointer-refresh');
+      expect(pagesForReleasedVersion('1.2.28')[0].id).assertEqual('system-mesh-routing');
+      expect(pagesForReleasedVersion('1.2.27')[0].id).assertEqual('desktop-stall-recovery');
+      expect(pagesForReleasedVersion('1.2.26')[0].id).assertEqual('remote-session-continuity');
+      expect(pagesForReleasedVersion('1.2.25')[0].id).assertEqual('vault-save');
       expect(pagesForReleasedVersion('1.2.24')[0].id).assertEqual('vnc-pointer-scroll');
       expect(pagesForReleasedVersion('1.2.23')[0].id).assertEqual('vnc-scroll-content');
       expect(pagesForReleasedVersion('1.2.22')[0].id).assertEqual('vnc-decode-display');

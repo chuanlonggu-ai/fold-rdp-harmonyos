@@ -1,6 +1,6 @@
 
-export const CURRENT_RELEASE_VERSION: string = '1.2.25';
-export const CURRENT_RELEASE_VERSION_CODE: number = 1001039;
+export const CURRENT_RELEASE_VERSION: string = '1.2.30';
+export const CURRENT_RELEASE_VERSION_CODE: number = 1001044;
 
 export interface ReleaseNotePage {
   id: string;
@@ -16,7 +16,12 @@ export interface ReleaseNotePage {
 
 /** One-line summary shown under the version in the 1.1.6+ 「新功能」 list. */
 export function releaseHeadline(version: string): string {
-  if (version === CURRENT_RELEASE_VERSION) return '添加 SSH 密钥和 2FA 验证器时可直接设置或解锁主密码。';
+  if (version === CURRENT_RELEASE_VERSION) return '支持可选 Mac VNC 服务端的无损压缩与全选屏点击刷新。';
+  if (version === '1.2.29') return 'VNC 链路繁忙时优先刷新点击位置，再更新整块选屏。';
+  if (version === '1.2.28') return '普通 VNC 使用当前系统组网，专用转发可单独选择。';
+  if (version === '1.2.27') return 'VNC 操作后停图时重新取图，系统 VPN 显示具体连接错误，RDP 切屏后核对首帧再恢复输入。';
+  if (version === '1.2.26') return '更新 VNC 取图与送显，RDP 在传输中断后重新检查连接。';
+  if (version === '1.2.25') return '添加 SSH 密钥和 2FA 验证器时可直接设置或解锁主密码。';
   if (version === '1.2.24') return '改善 VNC 连续移动指针和触控板慢滚的输入节奏。';
   if (version === '1.2.23') return '清晰档滚动时减少桌面空白区域的重复绘制。';
   if (version === '1.2.22') return 'VNC 在显示上一帧时可继续解码，缩放时按实际变化区域刷新。';
@@ -46,6 +51,11 @@ export function releaseHeadline(version: string): string {
 
 export function pagesForReleasedVersion(version: string): ReleaseNotePage[] {
   if (version === CURRENT_RELEASE_VERSION) return currentReleasePages();
+  if (version === '1.2.29') return release1229Pages();
+  if (version === '1.2.28') return release1228Pages();
+  if (version === '1.2.27') return release1227Pages();
+  if (version === '1.2.26') return release1226Pages();
+  if (version === '1.2.25') return release1225Pages();
   if (version === '1.2.24') return release1224Pages();
   if (version === '1.2.23') return release1223Pages();
   if (version === '1.2.22') return release1222Pages();
@@ -82,6 +92,31 @@ export function currentReleasePageCount(): number {
 }
 
 function currentReleasePages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-lossless-relay', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: 'Mac 屏幕共享无损转发', desc: '可选 Mac 组件压缩屏幕变化，通过原有 VNC 密码认证，点击后跟踪整个选屏内的变化。' }];
+}
+
+function release1229Pages(): ReleaseNotePage[] {
+  return [{ id: 'vnc-pointer-refresh', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '优先刷新点击位置', desc: 'VNC 在大块画面传输较慢时减少预取，点击后优先刷新指针附近，再继续更新当前屏幕。' }];
+}
+
+function release1228Pages(): ReleaseNotePage[] {
+  return [{ id: 'system-mesh-routing', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '使用当前系统组网连接桌面', desc: 'VNC 主机默认使用系统组网，可按需选择 BackToPC 专用转发。旧版兼容 RDP 通过系统 VPN 连接目标。' }];
+}
+
+function release1227Pages(): ReleaseNotePage[] {
+  return [{ id: 'desktop-stall-recovery', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: '远程画面与操作恢复', desc: 'VNC 操作后长时间无画面时重新请求当前屏幕。系统 VPN 细分路由与绑定错误，RDP 尺寸变化后等待新画面再接受点击。' }];
+}
+
+function release1226Pages(): ReleaseNotePage[] {
+  return [{ id: 'remote-session-continuity', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.display'),
+    tag: '改进', title: 'VNC 取图和 RDP 连接恢复', desc: 'VNC 在上一帧传输时安排下一次取图。RDP 传输中断时按当前主机的授权条件尝试重连，性能面板显示连接状态。' }];
+}
+
+function release1225Pages(): ReleaseNotePage[] {
   return [{ id: 'vault-save', symbol: $rawfile('icons/computer-desktop.svg'), glyph: $r('sys.symbol.lock_shield_fill'),
     tag: '修复', title: '保存 SSH 密钥和 2FA 验证器', desc: '首次添加时设置主密码。密钥库锁定时可直接解锁，继续保存。' }];
 }

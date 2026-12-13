@@ -4,7 +4,7 @@ import {
   shouldAdoptVncFrameGeometry
 } from '../main/ets/services/VncSessionGeometryPolicy';
 
-import { addMonitorCorners, monitorPoint, monitorRects, serializeMonitorRects, suggestedMonitorLayout }
+import { parseScreenSettings, monitorRects, serializeMonitorRects, suggestedMonitorLayout }
   from '../main/ets/services/VncMonitorWorkspacePolicy';
 
 export default function vncSessionGeometryPolicyTest(): void {
@@ -16,21 +16,23 @@ export default function vncSessionGeometryPolicyTest(): void {
         expect(screens[0].w).assertEqual(width-6400);
         expect(screens[0].h).assertEqual((width-6400)*9/16);
         expect(screens[2].y).assertEqual(110);
-        const point = monitorPoint(screens[2],960,540,480,270,false);
-        expect(point[0]).assertEqual(width-1920);
-        expect(point[1]).assertEqual(1190);
+        expect(screens[2].x).assertEqual(width-3840);
+        expect(monitorRects('0,0,' + width + ',2270',width,2270).length).assertEqual(0);
       }
       expect(suggestedMonitorLayout(8000,2160)).assertEqual('');
     });
 
     it('calibrates unknown geometries without overlapping regions', 0, (): void => {
-      const first = addMonitorCorners([], [1919,1079], [0,0]);
-      const both = addMonitorCorners(first, [1920,100], [3839,1179]);
-      expect(first.length).assertEqual(1);
-      expect(addMonitorCorners(first,[500,0],[2000,480]).length).assertEqual(1);
-      expect(addMonitorCorners(first,[2000,0],[2008,8]).length).assertEqual(1);
-      expect(monitorRects(serializeMonitorRects(both),3840,1180).length).assertEqual(2);
-      expect(monitorRects(serializeMonitorRects(both),3840,1080).length).assertEqual(0);
+      const layout = '0,0,1920,1080;1920,100,1920,1080';
+      const screens = monitorRects(layout,3840,1180);
+      expect(screens.length).assertEqual(2);
+      expect(serializeMonitorRects(screens)).assertEqual(layout);
+      expect(monitorRects(layout,3840,1080).length).assertEqual(0);
+      expect(monitorRects('0,0,1920,1080;1800,0,1920,1080',3840,1080).length).assertEqual(0);
+      expect(parseScreenSettings('1280','720','125')?.scale).assertEqual(125);
+      expect(parseScreenSettings('1280','','125')).assertNull();
+      expect(parseScreenSettings('8192','8192','')).assertNull();
+      expect(parseScreenSettings('','','')?.width).assertEqual(0);
     });
 
     it('adopts the first accepted mac framebuffer geometry', 0, (): void => {

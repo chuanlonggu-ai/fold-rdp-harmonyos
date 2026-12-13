@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <fcntl.h>
 #include <mutex>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -181,6 +182,109 @@ RDP_TEST_CASE(vnc_transport_cancels_established_read_and_write_generation) {
     ::close(writeSockets[1]);
 }
 
+RDP_TEST_CASE(vnc_failed_input_write_wakes_idle_receive_owner) {
+    int stream[2];
+    RDP_ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, stream), 0);
+    RDP_ASSERT_EQ(::fcntl(stream[0], F_SETFL, ::fcntl(stream[0], F_GETFL) | O_NONBLOCK), 0);
+    VncTransport transport;
+    transport.adoptConnectedSocketForTesting(stream[0], 0);
+    // Simulate an unusable send half while the receive half is still idle.
+    RDP_ASSERT_EQ(::shutdown(stream[0], SHUT_WR), 0);
+    uint8_t pixel = 0;
+    std::string readError;
+    bool readSucceeded = true;
+    const auto start = std::chrono::steady_clock::now();
+    std::thread receiver([&] { readSucceeded = transport.readExact(&pixel, 1, 3000, readError); });
+    std::string writeError;
+    const uint8_t input = 1;
+    const bool sent = transport.writeAll(&input, 1, writeError);
+    receiver.join();
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    transport.close();
+    ::close(stream[1]);
+    RDP_ASSERT(!sent && !readSucceeded);
+    RDP_ASSERT(!readError.empty() && !writeError.empty());
+    RDP_ASSERT(elapsed < std::chrono::seconds(2));
+}
+
+RDP_TEST_CASE(vnc_small_reads_batch_available_headers_and_discard_prefetch_on_interrupt) {
+    int pair[2];
+    RDP_ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    VncTransport transport;
+    transport.adoptConnectedSocketForTesting(pair[0], 0);
+    uint8_t packet[192];
+    for (size_t i = 0; i < sizeof(packet); ++i) packet[i] = static_cast<uint8_t>(i);
+    RDP_ASSERT_EQ(::write(pair[1], packet, sizeof(packet)), static_cast<ssize_t>(sizeof(packet)));
+    std::string error;
+    uint8_t byte = 0;
+    RDP_ASSERT(transport.readExact(&byte, 1, 100, error));
+    RDP_ASSERT_EQ(transport.receivedBytes(), uint64_t(sizeof(packet)));
+    for (unsigned i = 1; i < 180; ++i) {
+        RDP_ASSERT(transport.readExact(&byte, 1, 100, error));
+        RDP_ASSERT_EQ(byte, i);
+    }
+    transport.interrupt();
+    RDP_ASSERT(!transport.readExact(&byte, 1, 100, error));
+    ::close(pair[1]);
+    int fresh[2];
+    RDP_ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fresh), 0);
+    transport.adoptConnectedSocketForTesting(fresh[0], 0);
+    RDP_ASSERT_EQ(::write(fresh[1], "Q", 1), 1);
+    RDP_ASSERT(transport.readExact(&byte, 1, 100, error));
+    RDP_ASSERT_EQ(byte, 'Q');
+    ::close(fresh[1]);
+}
+
+RDP_TEST_CASE(vnc_interrupt_wakes_idle_reader_without_releasing_its_descriptor) {
+    int pair[2];
+    RDP_ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    RDP_ASSERT_EQ(::fcntl(pair[0], F_SETFL, ::fcntl(pair[0], F_GETFL) | O_NONBLOCK), 0);
+    VncTransport transport;
+    transport.adoptConnectedSocketForTesting(pair[0], 0);
+    uint8_t byte = 0;
+    bool received = true;
+    std::string error;
+    std::thread reader([&] { received = transport.readExact(&byte, 1, 3000, error); });
+    const auto start = std::chrono::steady_clock::now();
+    transport.interrupt();
+    transport.interrupt();
+    reader.join();
+    RDP_ASSERT(!received && !error.empty());
+    RDP_ASSERT(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+    RDP_ASSERT(::fcntl(pair[0], F_GETFD) >= 0);
+    transport.close();
+    ::close(pair[1]);
+
+    RDP_ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    transport.adoptConnectedSocketForTesting(pair[0], 0);
+    const uint8_t expected = 42;
+    RDP_ASSERT_EQ(::write(pair[1], &expected, 1), 1);
+    RDP_ASSERT(transport.readExact(&byte, 1, 1000, error));
+    RDP_ASSERT_EQ(byte, expected);
+    transport.close();
+    ::close(pair[1]);
+}
+
+RDP_TEST_CASE(vnc_receive_drains_complete_update_before_peer_close) {
+    int stream[2];
+    RDP_ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, stream), 0);
+    RDP_ASSERT_EQ(::fcntl(stream[0], F_SETFL, ::fcntl(stream[0], F_GETFL) | O_NONBLOCK), 0);
+    VncTransport transport;
+    transport.adoptConnectedSocketForTesting(stream[0], 0);
+    uint8_t pixel = 0;
+    std::string error;
+    bool received = false;
+    std::thread receiver([&] { received = transport.readExact(&pixel, 1, 1000, error); });
+    const uint8_t lastByte = 0xA5;
+    const auto sent = ::send(stream[1], &lastByte, 1, 0);
+    ::close(stream[1]);
+    receiver.join();
+    RDP_ASSERT_EQ(sent, 1);
+    RDP_ASSERT(received && pixel == lastByte);
+    RDP_ASSERT(!transport.readExact(&pixel, 1, 1000, error));
+    transport.close();
+}
+
 RDP_TEST_CASE(vnc_transport_happy_eyeballs_winner_is_generation_fenced) {
     const int listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     RDP_ASSERT(listener >= 0);
@@ -243,3 +347,61 @@ RDP_TEST_CASE(vnc_engine_releases_callback_owner_cycle_after_worker_exit) {
 
     RDP_ASSERT(weakEngine.expired());
 }
+
+#if defined(RDP_NATIVE_CALLBACK_TESTING)
+RDP_TEST_CASE(vnc_quiet_desktop_answers_pixel_probe_and_unresponsive_peer_reaches_terminal_state) {
+    int pair[2];
+    RDP_ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    RDP_ASSERT_EQ(::fcntl(pair[0], F_SETFL, ::fcntl(pair[0], F_GETFL) | O_NONBLOCK), 0);
+    timeval deadline{3, 0};
+    ::setsockopt(pair[1], SOL_SOCKET, SO_RCVTIMEO, &deadline, sizeof(deadline));
+    ConnectionConfig config;
+    config.vncMonitorRegions = false;
+    VncRfbEngine engine(config, {}, {}, {});
+    RDP_ASSERT(engine.initializeUpdateStreamForTesting(pair[0], 32, 16));
+    std::string error;
+    bool live = true;
+    std::thread reader([&]{ live = engine.receiveLoopForTesting(error); });
+    const uint8_t emptyUpdate[4]{};
+    const uint8_t pixelUpdate[20]{0,0,0,1, 0,0,0,0,0,1,0,1,0,0,0,0, 255,255,255,0};
+    const auto requestIs = [&](bool incremental, int width, int height) {
+        uint8_t request[10];
+        return ::recv(pair[1], request, sizeof(request), MSG_WAITALL) == sizeof(request) &&
+            request[0] == 3 && request[1] == unsigned(incremental) &&
+            request[2] == 0 && request[3] == 0 && request[4] == 0 && request[5] == 0 &&
+            request[6] == 0 && request[7] == width && request[8] == 0 && request[9] == height;
+    };
+    ::write(pair[1], emptyUpdate, sizeof(emptyUpdate));
+    bool ok = requestIs(false,32,16) && requestIs(false,1,1);
+    if (ok) {
+        ::write(pair[1], pixelUpdate, sizeof(pixelUpdate));
+        ok = requestIs(true,32,16) && requestIs(false,1,1) && requestIs(false,32,16);
+    }
+    if (!ok) ::shutdown(pair[1], SHUT_RDWR);
+    reader.join();
+    ::close(pair[1]);
+    RDP_ASSERT(ok);
+    RDP_ASSERT(!live && error.find("stopped responding") != std::string::npos);
+}
+
+RDP_TEST_CASE(vnc_silent_monitor_switch_does_not_treat_liveness_probe_as_confirmation) {
+    int sockets[2];
+    RDP_ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
+    RDP_ASSERT_EQ(::fcntl(sockets[0], F_SETFL, ::fcntl(sockets[0], F_GETFL) | O_NONBLOCK), 0);
+    ConnectionConfig config;
+    config.vncMonitorRegions = false;
+    VncRfbEngine engine(config, {}, {}, {});
+    RDP_ASSERT(engine.initializeUpdateStreamForTesting(sockets[0], 32, 16));
+    engine.armMonitorSwitchForTesting(1, 2);
+    const uint8_t emptyUpdate[4]{};
+    RDP_ASSERT_EQ(::write(sockets[1], emptyUpdate, sizeof(emptyUpdate)), sizeof(emptyUpdate));
+    std::string error;
+    const bool live = engine.receiveLoopForTesting(error);
+    uint8_t requests[40];
+    const auto bytes = ::recv(sockets[1], requests, sizeof(requests), MSG_DONTWAIT);
+    ::close(sockets[1]);
+    RDP_ASSERT(!live && error.find("monitor switch") != std::string::npos);
+    RDP_ASSERT_EQ(bytes, 10);
+    RDP_ASSERT(engine.monitorSwitchInputBlocked());
+}
+#endif

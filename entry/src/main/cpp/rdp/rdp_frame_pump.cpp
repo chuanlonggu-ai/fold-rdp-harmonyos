@@ -192,6 +192,8 @@ bool RdpFramePump::stopWithin(std::chrono::milliseconds timeout) {
         }
         running_ = false;
         ++pumpGeneration_;
+        presentedWidth_ = 0;
+        presentedHeight_ = 0;
         hasFrame_ = false;
         transformRefreshRequested_ = false;
         transformRefreshSequence_ = 0;
@@ -313,12 +315,20 @@ void RdpFramePump::requestTransformRefresh() {
     cv_.notify_one();
 }
 
+bool RdpFramePump::hasPresentedDesktop(int width, int height) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return running_ && width > 0 && height > 0 &&
+        presentedWidth_ == width && presentedHeight_ == height;
+}
+
 void RdpFramePump::invalidatePending() {
     bool rejectedPending = false;
     uint64_t rendererGeneration = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ++pumpGeneration_;
+        presentedWidth_ = 0;
+        presentedHeight_ = 0;
         rejectedPending = hasFrame_;
         hasFrame_ = false;
         transformRefreshRequested_ = false;
@@ -522,6 +532,11 @@ void RdpFramePump::loop() {
             // request that existed before it began so a newer UI update still
             // receives its own retained redraw.
             std::lock_guard<std::mutex> lock(mutex_);
+            if (running_ && selectedPumpGeneration == pumpGeneration_ &&
+                !snapshot.fromRetainedFrame) {
+                presentedWidth_ = snapshot.width;
+                presentedHeight_ = snapshot.height;
+            }
             if (running_ && selectedPumpGeneration == pumpGeneration_ &&
                 transformRefreshRequested_ &&
                 transformRefreshSequence_ == transformSequenceAtSourceSelection) {

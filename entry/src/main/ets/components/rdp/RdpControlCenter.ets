@@ -128,7 +128,7 @@ export struct RdpControlCenter {
 
   private perf(): RdpSessionPerformanceSummary {
     return rdpSessionPerformanceSummary(this.stats.lastRenderResult,
-      this.stats.lastRemoteUpdateAgeMs, this.stats.queueP95Us, this.stats.gfxChannelConnected);
+      this.stats.lastRemoteUpdateAgeMs, this.stats.queueP95Us, this.stats.gfxChannelConnected, this.stats.networkCheckFailures, this.stats.eventLoopAgeMs);
   }
 
   private controlModeLabel(): string {

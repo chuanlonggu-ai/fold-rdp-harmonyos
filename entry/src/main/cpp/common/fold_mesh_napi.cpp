@@ -115,7 +115,7 @@ struct Probe {
     napi_deferred deferred = nullptr;
     std::string host, result;
     uint16_t port = 0;
-    bool systemVpn = false;
+    bool systemVpn = true;
 };
 
 napi_value probeVnc(napi_env env, napi_callback_info info) {
@@ -146,7 +146,7 @@ napi_value probeVnc(napi_env env, napi_callback_info info) {
             napi_delete_async_work(env, p->work);
         }
     }
-    napi_resolve_deferred(env, p->deferred, string(env, "E-VNC-MESH-service"));
+    napi_resolve_deferred(env, p->deferred, string(env, p->systemVpn ? "E-VNC-VPN-CONNECT" : "E-VNC-MESH-service"));
     return promise;
 }
 }

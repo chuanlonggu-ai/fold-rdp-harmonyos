@@ -157,7 +157,7 @@ export struct VncAddFlow {
     this.displayOverrideEnabled = false;
     this.scalingMode = defaults.scalingMode;
     this.clipboardEnabled = defaults.clipboardEnabled;
-    this.securityPolicy = defaults.securityPolicy === 'allow_plaintext' ? 'trusted_network' : defaults.securityPolicy;
+    this.securityPolicy = defaults.securityPolicy;
     this.tls = defaults.securityPolicy === 'secure_only';
     this.passwordConfigured = false;
     this.passwordChanged = false;
@@ -196,7 +196,7 @@ export struct VncAddFlow {
       this.displayOverrideEnabled = host.displayOverrideEnabled;
       this.scalingMode = host.scalingMode;
       this.clipboardEnabled = host.clipboardEnabled;
-      this.securityPolicy = host.securityPolicy === 'allow_plaintext' ? 'trusted_network' : host.securityPolicy;
+      this.securityPolicy = host.securityPolicy;
       this.tls = host.tls;
       const gateway: VncGatewayView | undefined = this.selectedGateway();
       if (host.transport === 'ultravnc_repeater' && gateway !== undefined) {
@@ -431,8 +431,8 @@ export struct VncAddFlow {
     passwordMutation: SecretEditMutationKind): void {
     if (this.securityPolicy === 'allow_plaintext') {
       promptAction.showDialog({
-        title: '使用BackToPC连接 VNC',
-        message: '关闭主机 TLS 时，折屏远程桌面会通过BackToPC的加密通道直连已授权的目标电脑。',
+        title: '使用当前组网连接 VNC',
+        message: '关闭主机 TLS 时，请确认当前组网提供到目标电脑的加密路由。',
         buttons: [{ text: '取消', color: this.pal().text2 }, { text: '确认保存', color: this.pal().danger }]
       }).then((result: Object): void => {
         const dialogResult: Record<string, number> = result as Record<string, number>;
@@ -638,8 +638,8 @@ export struct VncAddFlow {
       Text('安全策略').fontSize(12).fontColor(this.pal().text2).margin({ top: 7, bottom: 7 })
       Row() {
         this.securityButton('仅 TLS', 'secure_only')
-        this.securityButton('系统 VPN', 'system_vpn', false, 6)
-        this.securityButton('BackToPC', 'trusted_network', false, 6)
+        this.securityButton('当前组网', 'system_vpn', false, 6)
+        this.securityButton('专用转发', 'backtopc', false, 6)
       }.width('100%').margin({ bottom: 10 })
       Text(vncSecurityPolicyHint(this.securityPolicy))
         .fontSize(11).fontColor(this.pal().text3).lineHeight(17).width('100%')

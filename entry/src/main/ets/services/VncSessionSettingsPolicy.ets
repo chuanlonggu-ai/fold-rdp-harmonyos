@@ -1,4 +1,5 @@
 import {
+  effectiveVncSecurityPolicy,
   VncColorDepth,
   VncDisplayScaleMode,
   VncHostValues,
@@ -43,7 +44,7 @@ export function resolveEffectiveVncSessionSettings(settings: VncSettingsValues,
   return {
     viewOnly: host.viewOnly,
     clipboardEnabled: host.clipboardEnabled,
-    securityPolicy: host.securityPolicy,
+    securityPolicy: effectiveVncSecurityPolicy(host.securityPolicy),
     tls: host.tls,
     controlMode: settings.controlMode,
     displayScaleMode: host.displayOverrideEnabled ?
